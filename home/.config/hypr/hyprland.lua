@@ -26,8 +26,8 @@ local smw_ok, smw = pcall(require, "plugins.split-monitor-workspaces")
 -- Hyprland's Lua ships no TOML/JSON library and none is added here.
 -- An invalid value falls back to the default instead of raising: a hard error
 -- at config load would leave the session with no compositor config. Each
--- fallback is recorded in moonarch.warnings so `moonarch config status` can
--- report it later.
+-- fallback is recorded in moonarch.warnings; a future `moonarch config status`
+-- may report them (no CLI code reads this file yet).
 
 moonarch = { warnings = {} }
 
@@ -84,6 +84,18 @@ end
 -- is env -> setting -> default 5 (clamp 1..64). Exported here, BEFORE the
 -- autostart block that launches the shell, so the shell already sees it.
 local workspaces_per_monitor = fact("workspaces_per_monitor", 5)
+-- An out-of-range value is a valid number but not a valid declaration: clamp
+-- to the same 1..64 range the shell clamps in Workspaces.qml, warn, and let
+-- the clamped value drive every consumer below (smw.setup, the env export and
+-- the bind-loop fallback). Non-numeric values stay on fact()'s invalid path
+-- (default + warning), never on this clamp.
+if workspaces_per_monitor < 1 or workspaces_per_monitor > 64 then
+	local clamped = math.max(1, math.min(64, workspaces_per_monitor))
+	table.insert(moonarch.warnings,
+		"settings.toml: workspaces_per_monitor = " .. workspaces_per_monitor
+			.. " is out of range 1..64, clamped to " .. clamped)
+	workspaces_per_monitor = clamped
+end
 hl.env("SHELL_WORKSPACES_PER_MONITOR", tostring(workspaces_per_monitor))
 
 ------------------
@@ -92,29 +104,50 @@ hl.env("SHELL_WORKSPACES_PER_MONITOR", tostring(workspaces_per_monitor))
 
 -- See https://wiki.hypr.land/Configuring/Basics/Monitors/
 -- Declared monitors (monitor_1, monitor_2, ... in settings.toml, each a full
--- Hyprland spec string "output, mode, position, scale") become named monitor
--- rules, in order. Without any of them, keep today's behaviour: one
--- preferred/auto catch-all and no named rules, so Hyprland autodetects.
+-- Hyprland spec string "output, mode, position[, scale]") become named monitor
+-- rules, in order. A spec needs at least 3 comma-separated fields, a
+-- non-empty output/mode/position, and — when present — a positive numeric
+-- scale; anything else is rejected with a warning and emits no rule.
+-- Hyprland also accepts optional fields after the scale (transform, mirror,
+-- vrr...): those specs keep their rule, built from the first four fields, and
+-- the extras are reported instead of being dropped.
+-- Empty fields are split (not skipped) so a missing value cannot sneak by as
+-- whitespace, and the scale is never silently defaulted.
 local function monitor_rule(spec)
 	local fields = {}
-	for field in spec:gmatch("[^,]+") do
+	for field in (spec .. ","):gmatch("(.-),") do
 		fields[#fields + 1] = field:match("^%s*(.-)%s*$")
 	end
-	local _, commas = spec:gsub(",", "")
-	if #fields ~= commas + 1 or #fields < 3 or fields[1] == "" then
+	local scale = 1
+	if fields[4] then
+		scale = tonumber(fields[4])
+	end
+	if #fields < 3
+		or fields[1] == "" or fields[2] == "" or fields[3] == ""
+		or (fields[4] and (fields[4] == "" or scale == nil or scale <= 0)) then
 		table.insert(moonarch.warnings,
 			"settings.toml: invalid monitor spec '" .. spec .. "', monitor ignored")
 		return nil
+	end
+	-- Hyprland accepts optional fields after the scale (transform, mirror, vrr,
+	-- bitdepth...). Rejecting them would throw away a monitor that the user did
+	-- declare, so the rule is built from the first four fields and the rest is
+	-- reported instead of dropped silently.
+	if #fields > 4 then
+		table.insert(moonarch.warnings,
+			"settings.toml: monitor spec '" .. spec .. "' carries fields after the scale; "
+				.. "they stay in your file but are not applied by the Lua config")
 	end
 	return {
 		output = fields[1],
 		mode = fields[2],
 		position = fields[3],
-		scale = tonumber(fields[4]) or 1,
+		scale = scale,
 	}
 end
 
 local named_monitors = 0
+local rejected_monitors = false
 local monitor_index = 1
 while settings["monitor_" .. monitor_index] do
 	local spec = fact("monitor_" .. monitor_index, nil)
@@ -122,11 +155,19 @@ while settings["monitor_" .. monitor_index] do
 	if rule then
 		hl.monitor(rule)
 		named_monitors = named_monitors + 1
+	else
+		rejected_monitors = true
 	end
 	monitor_index = monitor_index + 1
 end
 
-if named_monitors == 0 then
+-- The catch-all guarantees the session always has at least one monitor rule:
+-- it is kept unless EVERY declared monitor_N produced a valid rule. So it is
+-- emitted when nothing was declared, when every spec was rejected, and after
+-- any partial rejection — a typo in one line must not change the fate of the
+-- others, and the catch-all (declared last, so first-match still favours the
+-- named rules) autodetects whatever the named rules do not cover.
+if named_monitors == 0 or rejected_monitors then
 	hl.monitor({
 		output = "",
 		mode = "preferred",
