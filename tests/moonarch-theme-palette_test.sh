@@ -10,7 +10,6 @@ protected_paths=(
     home/.local/share/moonarch/themes/tokyo-night/hyprland.conf
     home/.local/share/moonarch/themes/tokyo-night/manifest.toml
     home/.local/share/moonarch/themes/tokyo-night/quickshell.json
-    home/.local/share/moonarch/themes/tokyo-night/waybar.css
     Temas/Tokyo_Night/paleta.txt
 )
 protected_files=(
@@ -18,7 +17,6 @@ protected_files=(
     home/.local/share/moonarch/themes/tokyo-night/hyprland.conf
     home/.local/share/moonarch/themes/tokyo-night/manifest.toml
     home/.local/share/moonarch/themes/tokyo-night/quickshell.json
-    home/.local/share/moonarch/themes/tokyo-night/waybar.css
     Temas/Tokyo_Night/paleta.txt
 )
 
@@ -28,7 +26,6 @@ declare -A protected_file_hashes=(
     [home/.local/share/moonarch/themes/tokyo-night/hyprland.conf]=247001b754aad47ce14e9610e181946b96fea84a
     [home/.local/share/moonarch/themes/tokyo-night/manifest.toml]=45309b48d1ce282093fe64adb8ebb582d2983794
     [home/.local/share/moonarch/themes/tokyo-night/quickshell.json]=794f4ed68deeb4a9275434b2565bcaebd91e3fa6
-    [home/.local/share/moonarch/themes/tokyo-night/waybar.css]=2b39a86a7c986c48581e6d8aac83d6dc8ff3e830
     [Temas/Tokyo_Night/paleta.txt]=b51e9ab96664bd55b26cca8d5b9f59ff9a5c0080
 )
 
@@ -433,9 +430,8 @@ declare -A source_dirs=(
 verify_bundle_contract() {
     local actual_count=0
     local bundle id source_file file index cursor_text
-    local required_files=(manifest.toml hyprland.conf hyprland.lua waybar.css ghostty.conf quickshell.json)
-    local aliases=(text_main bg_dark accent_blue urgent_red)
-    local fragment_alias token json_bg json_text json_gray
+    local required_files=(manifest.toml hyprland.conf hyprland.lua ghostty.conf quickshell.json)
+    local token json_bg json_text json_gray
 
     [[ -L "$themes_root/current" ]] || fail 'current theme is not a symlink'
     assert_eq "$(readlink "$themes_root/current")" tokyo-night
@@ -459,18 +455,7 @@ verify_bundle_contract() {
                 fail "missing regular fragment '$file' in $id"
             }
         done
-        for alias in "${aliases[@]}"; do
-            assert_define "$bundle/waybar.css" "$alias"
-        done
-
         assert_eq "$(fragment_json_value "$bundle/quickshell.json" version)" 1
-        for pair in "bg bg_dark" "text text_main" "accent accent_blue" "urgent urgent_red"; do
-            token="${pair%% *}"
-            fragment_alias="${pair#* }";
-            assert_mapping "$id Quickshell $token alias" \
-                "$(fragment_define_value "$bundle/waybar.css" "$fragment_alias")" \
-                "$(fragment_json_value "$bundle/quickshell.json" "$token")"
-        done
         for pair in "2 success" "3 warning" "5 purple" "6 cyan" "8 gray"; do
             index="${pair%% *}"
             token="${pair#* }";
@@ -512,19 +497,19 @@ verify_bundle_contract() {
             "$(source_value "$source_file" Hyprland col.inactive_border)" \
             "$(lua_fragment_setting_value "$bundle/hyprland.lua" inactive_border)"
 
-        assert_mapping "$id Waybar text alias" \
+        assert_mapping "$id Quickshell text palette" \
             "$(source_value "$source_file" Waybar main-fg)" \
-            "$(fragment_define_value "$bundle/waybar.css" text_main)"
-        assert_mapping "$id Waybar background alias" \
+            "$(fragment_json_value "$bundle/quickshell.json" text)"
+        assert_mapping "$id Quickshell bg palette" \
             "$(source_value "$source_file" Waybar main-bg)" \
-            "$(fragment_define_value "$bundle/waybar.css" bg_dark)"
-        assert_mapping "$id Waybar accent alias" \
+            "$(fragment_json_value "$bundle/quickshell.json" bg)"
+        assert_mapping "$id Quickshell accent palette" \
             "$(source_value "$source_file" Waybar wb-act-bg)" \
-            "$(fragment_define_value "$bundle/waybar.css" accent_blue)"
+            "$(fragment_json_value "$bundle/quickshell.json" accent)"
         # The source palettes do not define a Waybar urgent color; use Kitty red.
-        assert_mapping "$id Waybar urgent alias" \
+        assert_mapping "$id Quickshell urgent palette" \
             "$(source_value "$source_file" 'Kitty Terminal' color1)" \
-            "$(fragment_define_value "$bundle/waybar.css" urgent_red)"
+            "$(fragment_json_value "$bundle/quickshell.json" urgent)"
 
         for index in {0..15}; do
             assert_mapping "$id Ghostty palette $index" \
