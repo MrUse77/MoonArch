@@ -208,27 +208,33 @@ func collectPackages(opts plan.Options) []string {
 	packages := make([]string, len(base))
 	copy(packages, base)
 
-	for _, group := range plan.AllGroups() {
-		if opts.HasGroup(group) {
-			if pkgs, ok := groups[group]; ok {
-				for _, p := range pkgs {
-					if !excludeSet[p] {
-						packages = append(packages, p)
-					}
-				}
+	appendGroup := func(group string) {
+		for _, p := range groups[group] {
+			if !excludeSet[p] {
+				packages = append(packages, p)
 			}
 		}
 	}
 
-	// When no groups are selected at all (legacy mode), install everything
-	// but still respect exclusions.
+	for _, group := range plan.AllGroups() {
+		if opts.HasGroup(group) {
+			appendGroup(group)
+		}
+	}
+
+	// The GPU vendor group is never part of the default set: the vendor answer
+	// in Options.GPUVendor (from the --vendor flag or the interactive prompt)
+	// is the single source of truth that arms it.
+	if opts.GPUVendor == plan.GPUVendorAMD {
+		appendGroup(plan.GroupAMD)
+	}
+
+	// When no groups are selected at all (legacy mode), install the default
+	// set but still respect exclusions. AllGroups is the same default set the
+	// menu preselects, and it no longer contains the vendor group.
 	if len(opts.Groups) == 0 {
-		for _, pkgs := range groups {
-			for _, p := range pkgs {
-				if !excludeSet[p] {
-					packages = append(packages, p)
-				}
-			}
+		for _, group := range plan.AllGroups() {
+			appendGroup(group)
 		}
 	}
 

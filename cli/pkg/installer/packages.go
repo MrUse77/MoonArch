@@ -42,49 +42,7 @@ func InstallParu() error {
 	return nil
 }
 
-func InstallPackages(hasAMD bool) error {
-	fmt.Println("Instalando paquetes base y de AUR...")
-
-	packages := []string{
-		// Shell
-		"zsh", "stow",
-
-		// Core Wayland / Hyprland
-		"hyprland", "hyprlock", "hyprpaper", "hypridle", "hyprsunset",
-		"hyprpolkitagent", "waybar", "wofi", "dunst",
-		"xdg-desktop-portal-hyprland", "xdg-desktop-portal-gtk",
-
-		// Terminal y herramientas
-		"ghostty", "zellij", "neovim", "yazi", "fzf", "eza", "bat", "zoxide",
-		"ripgrep", "fd", "wl-clipboard", "direnv", "unzip", "reflector", "lazygit",
-
-		// Administrador de archivos
-		"thunar", "gvfs",
-
-		// Gestión de energía
-		"upower", "power-profiles-daemon",
-
-		// Theming
-		"qt5ct", "qt6ct", "nwg-look", "kvantum",
-
-		// Dependencias para hyprpm
-		"cpio", "cmake", "meson",
-
-		// AUR Packages
-		"oh-my-posh-bin", "fnm", "nwg-dock-hyprland", "herdr-bin",
-		"aur/eww", "aur/wlogout",
-	}
-
-	if hasAMD {
-		fmt.Println("corectrl será instalado.")
-		packages = append(packages, "corectrl")
-	}
-
-	args := []string{"-S", "--needed", "--noconfirm"}
-	args = append(args, packages...)
-
-	if err := runCommand("paru", args...); err != nil {
-		return fmt.Errorf("error instalando paquetes con paru: %w", err)
-	}
-	return nil
-}
+// InstallPackages was deleted: it was dead code with no callers, and its
+// hasAMD flag was the per-vendor mechanism retired by the GPU vendor question.
+// The vendor answer now lives in plan.Options.GPUVendor and is resolved by
+// collectPackages in catalog.go.
