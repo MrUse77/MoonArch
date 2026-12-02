@@ -30,6 +30,9 @@ Configuración personal para Arch Linux con Hyprland.
 > ofrecen en el instalador. Selene deriva sus tokens del fragmento
 > `quickshell.json` de cada bundle, con prioridad sobre la derivación desde
 > `ghostty.conf`. El fragmento `waybar.css` ya no forma parte de un bundle.
+>
+> El formato de temas — archivos obligatorios, los trece tokens y cómo se agrega un
+> tema — está en [`docs/theme-format.md`](docs/theme-format.md).
 
 ---
 
