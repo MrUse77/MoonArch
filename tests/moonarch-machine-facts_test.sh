@@ -394,4 +394,135 @@ assert_eq "0"       "$(get_fact WARNINGS)"             "monitors only: no warnin
 printf 'PASS: declared monitors emit named rules and replace the catch-all\n'
 pass_count=$((pass_count + 1))
 
+# ---------------------------------------------------------------------------
+# Fixture 6 (defect clamp-a): workspaces_per_monitor = 0 must be clamped to 1
+# (same 1..64 range the shell clamps in Workspaces.qml) and warned, and the
+# clamped value must drive smw.setup, the env export and the bind loop.
+# ---------------------------------------------------------------------------
+new_case
+cat > "$test_home/.config/moonarch/settings.toml" <<'EOF'
+workspaces_per_monitor = 0
+EOF
+run_case
+assert_eq "1" "$(get_fact SMW_WORKSPACE_COUNT)"  "ws=0: smw.setup gets the clamped value"
+assert_eq "1" "$(get_fact ENV_SHELL_WORKSPACES)" "ws=0: env export gets the clamped value"
+assert_eq "1" "$(get_fact WS_BINDS)"            "ws=0: bind loop uses the clamped value"
+assert_eq "1" "$(get_fact WARNINGS)"            "ws=0: the clamp is warned"
+assert_eq "settings.toml: workspaces_per_monitor = 0 is out of range 1..64, clamped to 1" \
+    "$(get_fact WARNING_1)" "ws=0: clamp warning names the value and the range"
+assert_eq "1" "$(get_fact ENV_BEFORE_AUTOSTART)" "ws=0: env still exported before autostart"
+printf 'PASS: workspaces_per_monitor = 0 clamps to 1 with a warning\n'
+pass_count=$((pass_count + 1))
+
+# ---------------------------------------------------------------------------
+# Fixture 7 (defect clamp-b): workspaces_per_monitor = 200000 must be clamped
+# to 64 and warned, instead of emitting 200000 Super binds.
+# ---------------------------------------------------------------------------
+new_case
+cat > "$test_home/.config/moonarch/settings.toml" <<'EOF'
+workspaces_per_monitor = 200000
+EOF
+run_case
+assert_eq "64" "$(get_fact SMW_WORKSPACE_COUNT)"  "ws=200000: smw.setup gets the clamped value"
+assert_eq "64" "$(get_fact ENV_SHELL_WORKSPACES)" "ws=200000: env export gets the clamped value"
+assert_eq "64" "$(get_fact WS_BINDS)"            "ws=200000: bind loop uses the clamped value"
+assert_eq "1" "$(get_fact WARNINGS)"             "ws=200000: the clamp is warned"
+assert_eq "settings.toml: workspaces_per_monitor = 200000 is out of range 1..64, clamped to 64" \
+    "$(get_fact WARNING_1)" "ws=200000: clamp warning names the value and the range"
+printf 'PASS: workspaces_per_monitor = 200000 clamps to 64 with a warning\n'
+pass_count=$((pass_count + 1))
+
+# ---------------------------------------------------------------------------
+# Fixture 8 (clamp control): workspaces_per_monitor = 3 is inside the range,
+# so it must pass through untouched and without a clamp warning.
+# ---------------------------------------------------------------------------
+new_case
+cat > "$test_home/.config/moonarch/settings.toml" <<'EOF'
+workspaces_per_monitor = 3
+EOF
+run_case
+assert_eq "3" "$(get_fact SMW_WORKSPACE_COUNT)"  "ws=3: smw.setup gets the declared value"
+assert_eq "3" "$(get_fact ENV_SHELL_WORKSPACES)" "ws=3: env export gets the declared value"
+assert_eq "3" "$(get_fact WS_BINDS)"            "ws=3: bind loop uses the declared value"
+assert_eq "0" "$(get_fact WARNINGS)"            "ws=3: no clamp warning for an in-range value"
+printf 'PASS: in-range workspaces_per_monitor = 3 passes through untouched\n'
+pass_count=$((pass_count + 1))
+
+# ---------------------------------------------------------------------------
+# Fixture 9 (regression, refuter CRITICAL): Hyprland accepts optional fields
+# after the scale (transform, mirror, vrr, bitdepth...). Such a spec must keep
+# its named rule built from the first four fields, and the extras are reported
+# instead of being dropped silently. Rejecting it loses the user's resolution,
+# position and scale.
+# ---------------------------------------------------------------------------
+new_case
+cat > "$test_home/.config/moonarch/settings.toml" <<'EOF'
+monitor_1 = "DP-1, preferred, auto, 1, transform, 1"
+EOF
+run_case
+assert_eq "1" "$(get_fact MONITOR_CALLS)"         "extra fields: one monitor call"
+assert_eq "DP-1" "$(get_fact MONITOR_1_OUTPUT)"    "extra fields: the named rule is emitted"
+assert_eq "0" "$(get_fact MONITOR_EMPTY_OUTPUTS)" "extra fields: no catch-all was needed"
+assert_eq "1" "$(get_fact WARNINGS)"              "extra fields: the extras are reported"
+assert_eq "settings.toml: monitor spec 'DP-1, preferred, auto, 1, transform, 1' carries fields after the scale; they stay in your file but are not applied by the Lua config" \
+    "$(get_fact WARNING_1)" "extra fields: warning names the spec and what happens"
+printf 'PASS: a monitor spec with extra fields keeps its rule and reports the extras\n'
+pass_count=$((pass_count + 1))
+
+# ---------------------------------------------------------------------------
+# Fixture 10 (defect monitor-b): an empty position is not a Hyprland spec ->
+# rejected with a warning, no named rule, catch-all kept.
+# ---------------------------------------------------------------------------
+new_case
+cat > "$test_home/.config/moonarch/settings.toml" <<'EOF'
+monitor_1 = "DP-1, preferred, , 1"
+EOF
+run_case
+assert_eq "1" "$(get_fact MONITOR_CALLS)"         "empty position: one monitor call"
+assert_eq "" "$(get_fact MONITOR_1_OUTPUT)"        "empty position: the call is the catch-all"
+assert_eq "1" "$(get_fact MONITOR_EMPTY_OUTPUTS)" "empty position: no named rule was emitted"
+assert_eq "1" "$(get_fact WARNINGS)"              "empty position: the rejection warns"
+printf 'PASS: a monitor spec with an empty position is rejected and keeps the catch-all\n'
+pass_count=$((pass_count + 1))
+
+# ---------------------------------------------------------------------------
+# Fixture 11 (defect monitor-c): a non-numeric scale must not be silently
+# defaulted to 1 -> rejected with a warning, no named rule, catch-all kept.
+# ---------------------------------------------------------------------------
+new_case
+cat > "$test_home/.config/moonarch/settings.toml" <<'EOF'
+monitor_1 = "DP-1, preferred, auto, abc"
+EOF
+run_case
+assert_eq "1" "$(get_fact MONITOR_CALLS)"         "scale abc: one monitor call"
+assert_eq "" "$(get_fact MONITOR_1_OUTPUT)"        "scale abc: the call is the catch-all"
+assert_eq "1" "$(get_fact MONITOR_EMPTY_OUTPUTS)" "scale abc: no named rule was emitted"
+assert_eq "1" "$(get_fact WARNINGS)"              "scale abc: the rejection warns"
+printf 'PASS: a monitor spec with a non-numeric scale is rejected and keeps the catch-all\n'
+pass_count=$((pass_count + 1))
+
+# ---------------------------------------------------------------------------
+# Fixture 12 (defect monitor-d): monitor_1 invalid + monitor_2 valid. A typo
+# in one line must not change the fate of the others: monitor_2 keeps its
+# named rule AND the catch-all is kept (it autodetects everything not named,
+# including the rejected monitor's output), so the session never has zero
+# monitor rules and never depends on the invalid line.
+# ---------------------------------------------------------------------------
+new_case
+cat > "$test_home/.config/moonarch/settings.toml" <<'EOF'
+monitor_1 = "DP-1"
+monitor_2 = "HDMI-A-1, preferred, auto, 1"
+EOF
+run_case
+assert_eq "2" "$(get_fact MONITOR_CALLS)"         "partial rejection: named rule + catch-all"
+assert_eq "HDMI-A-1" "$(get_fact MONITOR_1_OUTPUT)" "partial rejection: the valid rule is kept"
+assert_eq "preferred" "$(get_fact MONITOR_1_MODE)"  "partial rejection: valid rule mode"
+assert_eq "auto" "$(get_fact MONITOR_1_POSITION)"   "partial rejection: valid rule position"
+assert_eq "1" "$(get_fact MONITOR_1_SCALE)"         "partial rejection: valid rule scale"
+assert_eq "" "$(get_fact MONITOR_2_OUTPUT)"         "partial rejection: catch-all kept after the named rule"
+assert_eq "1" "$(get_fact MONITOR_EMPTY_OUTPUTS)"  "partial rejection: exactly one catch-all"
+assert_eq "1" "$(get_fact WARNINGS)"               "partial rejection: the rejected spec warns"
+printf 'PASS: a partial rejection keeps both the valid rule and the catch-all\n'
+pass_count=$((pass_count + 1))
+
 printf 'All %s machine-facts cases passed (%s).\n' "$pass_count" "$LUA_BIN"

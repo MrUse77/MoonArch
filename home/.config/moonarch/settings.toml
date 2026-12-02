@@ -7,7 +7,8 @@
 # la vista, para que sirva de documentación.
 #
 # Un valor inválido cae al default sin romper la carga del compositor; el
-# aviso queda registrado para que `moonarch config status` lo reporte.
+# aviso queda registrado en moonarch.warnings. Pendiente: que
+# `moonarch config status` lo reporte (hoy el CLI no lee settings.toml).
 #
 # Este archivo es user-owned: editarlo no cuenta como drift.
 
@@ -18,8 +19,9 @@
 # gaps_out = 20
 
 # Workspaces por monitor. Una sola clave para los dos lados: el compositor la
-# lee y la exporta como SHELL_WORKSPACES_PER_MONITOR, y la shell resuelve
-# env -> setting -> default 5 (clamp 1..64), así que esta clave manda.
+# lee, la sujeta al rango 1..64 (fuera de rango se recorta con aviso) y la
+# exporta como SHELL_WORKSPACES_PER_MONITOR, y la shell resuelve
+# env -> setting -> default 5 (mismo clamp 1..64), así que esta clave manda.
 # workspaces_per_monitor = 5
 
 # Layouts de teclado, separados por coma.
@@ -38,9 +40,14 @@
 # gesture_fingers = 3
 
 # Reglas de monitor: una por clave numerada y consecutiva desde monitor_1,
-# cada una con la spec completa de Hyprland "<output>, <modo>, <posición>,
-# <escala>". Sin ninguna clave monitor_N, el compositor declara un único
-# monitor preferred/auto y Hyprland autodetecta. Descomentá y ajustá a tu
-# hardware:
+# cada una con la spec de Hyprland "<output>, <modo>, <posición>[, <escala>]":
+# al menos 3 campos separados por coma, sin campos vacíos, y una escala
+# numérica y positiva si viene. Los campos opcionales después de la escala
+# (transform, mirror, vrr...) conservan la regla: se aplican los primeros
+# cuatro y el resto queda en tu archivo con un aviso de que no se aplica.
+# Una spec rechazada avisa y no emite regla; el catch-all preferred/auto se
+# mantiene mientras alguna spec esté rechazada o inválida, así que la sesión
+# nunca queda sin reglas de monitor.
+# Descomentá y ajustá a tu hardware:
 # monitor_1 = "DP-1, preferred, auto, 1"
 # monitor_2 = "HDMI-A-1, 1920x1080@60, auto, 1"
