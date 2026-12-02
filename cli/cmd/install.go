@@ -210,8 +210,16 @@ always installed. Use the menu to toggle groups or dive into each
 category for fine-grained control.
 
 If Hyprland plugins are selected, their hyprpm actions are deferred until
-Hyprland is running; then execute moonarch-cli plugins.`,
+Hyprland is running; then execute moonarch-cli plugins.
+
+The GPU vendor is asked interactively; pass --vendor to answer without a
+prompt. The answer decides whether the vendor group (and its corectrl
+package) is installed; there is no default vendor.`,
 	RunE: runInstall,
+}
+
+func init() {
+	installCmd.Flags().String("vendor", "", "GPU vendor: amd, nvidia, intel or none (none installs no vendor packages; without this flag the installer asks)")
 }
 
 func printSummary(w io.Writer, categories []menu.Category, p plan.InstallationPlan) {

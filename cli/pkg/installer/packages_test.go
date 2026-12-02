@@ -4,11 +4,53 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/MrUse77/dots-cli/pkg/installer/plan"
 )
+
+// The GPU vendor answer decides corectrl. With no answer, corectrl is never
+// resolved: neither by the legacy default set (no groups) nor by any explicit
+// group selection.
+func TestCollectPackages_NoVendorAnswerOmitsCorectrl(t *testing.T) {
+	for _, opts := range []plan.Options{
+		{}, // legacy default set: no groups, no vendor answer
+		{Groups: []string{plan.GroupCLI}},
+	} {
+		installed := collectPackages(opts)
+		if slices.Contains(installed, "corectrl") {
+			t.Errorf("corectrl resolved without a vendor answer (opts = %+v): %v", opts, installed)
+		}
+	}
+}
+
+// An AMD answer is the only thing that arms the vendor group, with or
+// without explicit groups; exclusions are still respected.
+func TestCollectPackages_AMDVendorInstallsCorectrl(t *testing.T) {
+	for _, opts := range []plan.Options{
+		{GPUVendor: plan.GPUVendorAMD},
+		{GPUVendor: plan.GPUVendorAMD, Groups: []string{plan.GroupCLI}},
+	} {
+		installed := collectPackages(opts)
+		if !slices.Contains(installed, "corectrl") {
+			t.Errorf("AMD answer did not install corectrl (opts = %+v): %v", opts, installed)
+		}
+	}
+	excluded := collectPackages(plan.Options{GPUVendor: plan.GPUVendorAMD, ExcludePackages: []string{"corectrl"}})
+	if slices.Contains(excluded, "corectrl") {
+		t.Errorf("explicit exclusion of corectrl ignored: %v", excluded)
+	}
+}
+
+// AllGroups is honest about the default set: the vendor group is not part
+// of it on any machine.
+func TestAllGroups_ExcludesVendorGroup(t *testing.T) {
+	if slices.Contains(plan.AllGroups(), plan.GroupAMD) {
+		t.Errorf("AllGroups includes %q; the vendor group must be armed only by the GPU vendor answer", plan.GroupAMD)
+	}
+}
 
 func TestActionCatalogParuBootstrapDependsOnAvailability(t *testing.T) {
 	tests := []struct {
@@ -39,7 +81,9 @@ func TestActionCatalogParuBootstrapDependsOnAvailability(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			actions, err := NewActionCatalogWithParu(tt.paruAvailable).ExternalActions(t.TempDir(), t.TempDir(), plan.Options{HasAMD: true})
+			// GPUVendorNone states the new rule explicitly: this test only
+			// covers the paru bootstrap ordering, not the vendor answer.
+			actions, err := NewActionCatalogWithParu(tt.paruAvailable).ExternalActions(t.TempDir(), t.TempDir(), plan.Options{GPUVendor: plan.GPUVendorNone})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,7 +121,9 @@ func TestActionCatalogParuBootstrapDependsOnAvailability(t *testing.T) {
 				t.Fatalf("package action = %#v", packages)
 			}
 			joined := strings.Join(packages.Command.Args, " ")
-			for _, required := range []string{"zsh", "hyprland", "neovim", "corectrl"} {
+			// corectrl is decided by the GPU vendor answer, not by the default
+			// set; its presence is asserted by the vendor tests below.
+			for _, required := range []string{"zsh", "hyprland", "neovim"} {
 				if !strings.Contains(joined, required) {
 					t.Errorf("package action missing %q: %v", required, packages.Command.Args)
 				}

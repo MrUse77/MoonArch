@@ -88,9 +88,56 @@ const (
 	GroupTheming  = "theming"
 )
 
-// AllGroups returns every known feature group in display order.
+// AllGroups returns the feature groups that belong to the default selectable
+// set, in display order. GroupAMD is deliberately absent: it is never part of
+// the default set on any machine. It is armed only by the GPU vendor answer
+// carried in Options.GPUVendor (from the --vendor flag or the interactive
+// prompt), so NVIDIA and Intel machines no longer receive AMD packages.
 func AllGroups() []string {
-	return []string{GroupHyprland, GroupDev, GroupCLI, GroupTheming, GroupAMD, GroupPlugins}
+	return []string{GroupHyprland, GroupDev, GroupCLI, GroupTheming, GroupPlugins}
+}
+
+// GPUVendor is the answer to the GPU vendor question asked during
+// installation. The zero value means "not answered": no vendor group is
+// selected and no vendor-specific package is installed. The answer is
+// representable here so a later slice can read it from the machine-facts
+// settings file instead of asking.
+type GPUVendor string
+
+const (
+	GPUVendorAMD    GPUVendor = "amd"
+	GPUVendorNVIDIA GPUVendor = "nvidia"
+	GPUVendorIntel  GPUVendor = "intel"
+	GPUVendorNone   GPUVendor = "none"
+)
+
+// Valid reports whether v is one of the four representable answers.
+func (v GPUVendor) Valid() bool {
+	switch v {
+	case GPUVendorAMD, GPUVendorNVIDIA, GPUVendorIntel, GPUVendorNone:
+		return true
+	}
+	return false
+}
+
+// ParseGPUVendor maps a raw answer (flag value or prompt line) to a GPUVendor.
+// It accepts the canonical values plus the Spanish "ninguna" and the numeric
+// prompt options. Unknown values return ok = false; the caller must not guess.
+func ParseGPUVendor(raw string) (GPUVendor, bool) {
+	v := GPUVendor(strings.ToLower(strings.TrimSpace(raw)))
+	switch v {
+	case GPUVendorAMD, GPUVendorNVIDIA, GPUVendorIntel, GPUVendorNone:
+		return v, true
+	case "1":
+		return GPUVendorAMD, true
+	case "2":
+		return GPUVendorNVIDIA, true
+	case "3":
+		return GPUVendorIntel, true
+	case "4", "ninguna":
+		return GPUVendorNone, true
+	}
+	return "", false
 }
 
 // Options are the user-selected installation options.
@@ -98,7 +145,7 @@ type Options struct {
 	Mode            string
 	Groups          []string
 	ExcludePackages []string
-	HasAMD          bool
+	GPUVendor       GPUVendor
 	InstallPlugins  bool
 	EnableSSHAgent  bool
 }
@@ -129,11 +176,11 @@ func (o Options) HasGroup(name string) bool {
 			return true
 		}
 	}
-	// Fall back to legacy boolean flags when no groups are set.
+	// Fall back to legacy boolean flags when no groups are set. GroupAMD is
+	// not resolved here: the GPU vendor answer in GPUVendor decides it at the
+	// catalog, so the legacy default set never includes vendor packages.
 	if len(o.Groups) == 0 {
 		switch name {
-		case GroupAMD:
-			return o.HasAMD
 		case GroupPlugins:
 			return o.InstallPlugins
 		case GroupSSHAgent:

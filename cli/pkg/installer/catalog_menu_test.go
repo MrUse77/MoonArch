@@ -27,6 +27,18 @@ func TestDefaultCategories_PackageNamesMatchCatalogGroups(t *testing.T) {
 	}
 }
 
+// corectrl is decided by the GPU vendor question, not by the menu: it must
+// never be offered preselected, so a non-AMD machine cannot get it silently.
+func TestDefaultCategories_CorectrlNotPreselected(t *testing.T) {
+	for _, category := range menu.DefaultCategories() {
+		for _, pkg := range category.Packages {
+			if pkg.Name == "corectrl" {
+				t.Errorf("corectrl comes preselected in category %q; the GPU vendor answer must decide it", category.Key)
+			}
+		}
+	}
+}
+
 // Selene covers the bar, launcher, notification daemon, widget host and session
 // menu that the desktop used to compose from four separate tools. Every one of
 // them has had its configuration removed, so none may be offered again.

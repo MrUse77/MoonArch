@@ -79,14 +79,9 @@ func DefaultCategories() []Category {
 				{Name: "oh-my-posh-bin", Description: "Cross-shell prompt", Selected: true},
 			},
 		},
-		{
-			Key:         plan.GroupAMD,
-			Title:       "AMD GPU Support",
-			Description: "GPU frequency and fan management for AMD cards.",
-			Packages: []Package{
-				{Name: "corectrl", Description: "AMD GPU control panel", Selected: true},
-			},
-		},
+		// GroupAMD is not offered as a menu category: the GPU vendor question
+		// asked by the install flow decides it, so corectrl is never preselected
+		// and NVIDIA/Intel machines never receive AMD packages by default.
 		{
 			Key:         plan.GroupPlugins,
 			Title:       "Hyprland Plugins (hyprpm)",

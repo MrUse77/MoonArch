@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -75,6 +77,51 @@ func printDeferredHyprlandPluginsNotice(w io.Writer, groups []string) {
 // MenuRunner displays the interactive menu and returns the confirmed selections.
 type MenuRunner func(input io.Reader, output io.Writer, errOutput io.Writer) (*MenuResult, error)
 
+// VendorAsker asks the GPU vendor question on input/output and returns the
+// answer. It must never return a vendor without an explicit answer.
+type VendorAsker func(input io.Reader, output io.Writer) (plan.GPUVendor, error)
+
+// askGPUVendor is the production prompt. It loops until the answer maps to a
+// vendor; EOF without an answer is an error, never a silent default.
+func askGPUVendor(input io.Reader, output io.Writer) (plan.GPUVendor, error) {
+	reader := bufio.NewReader(input)
+	for {
+		fmt.Fprintln(output, "")
+		fmt.Fprintln(output, "¿Qué GPU tiene esta máquina?")
+		fmt.Fprintln(output, "  1) AMD")
+		fmt.Fprintln(output, "  2) NVIDIA")
+		fmt.Fprintln(output, "  3) Intel")
+		fmt.Fprintln(output, "  4) ninguna")
+		fmt.Fprint(output, "Respuesta [1-4]: ")
+		line, err := reader.ReadString('\n')
+		if vendor, ok := plan.ParseGPUVendor(line); ok {
+			return vendor, nil
+		}
+		if strings.TrimSpace(line) != "" {
+			fmt.Fprintf(output, "Respuesta inválida: %q\n", strings.TrimSpace(line))
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return "", fmt.Errorf("respuesta del vendor de GPU: entrada terminada sin respuesta")
+			}
+			return "", fmt.Errorf("leer vendor de GPU: %w", err)
+		}
+	}
+}
+
+// resolveGPUVendor returns the vendor answer for this run: the --vendor flag
+// when given, otherwise the interactive prompt. It never defaults to a vendor;
+// an absent answer yields the zero value, which installs no vendor packages.
+func resolveGPUVendor(deps installDependencies) (plan.GPUVendor, error) {
+	if deps.vendor != "" {
+		return deps.vendor, nil
+	}
+	if deps.askVendor == nil {
+		return "", nil
+	}
+	return deps.askVendor(deps.input, deps.out)
+}
+
 // PackageReviewRunner presents the package plan for the single two-phase
 // authorization and returns whether the user accepted.
 type PackageReviewRunner func(
@@ -97,11 +144,16 @@ type TwoPhaseReportPrinter func(io.Writer, *report.TwoPhaseExecutionReport)
 // Production wiring is supplied by the default factories; tests replace the
 // implementations to prove ordering and failure boundaries.
 type installDependencies struct {
-	out               io.Writer
-	errOut            io.Writer
-	input             io.Reader
-	locator           RepositoryLocator
-	runMenu           MenuRunner
+	out     io.Writer
+	errOut  io.Writer
+	input   io.Reader
+	locator RepositoryLocator
+	runMenu MenuRunner
+	// vendor carries the --vendor flag answer; askVendor is the interactive
+	// prompt used when the flag is absent. Both feed plan.Options.GPUVendor,
+	// the single source of truth for the vendor group.
+	vendor            plan.GPUVendor
+	askVendor         VendorAsker
 	reviewPackagePlan PackageReviewRunner
 	displayConfigPlan ConfigurationDisplay
 	packageExecutor   PhaseExecutor
@@ -147,6 +199,7 @@ func defaultInstallDependencies(cmd *cobra.Command) installDependencies {
 				Excluded:   menu.ExcludedPackages(result.Categories),
 			}, nil
 		},
+		askVendor:         askGPUVendor,
 		reviewPackagePlan: ui.ReviewPackagePlanWithContext,
 		displayConfigPlan: ui.DisplayConfigurationPlan,
 		packageExecutor:   installer.NewExternalOnlyExecutor(external.NewRunner(nil).WithStdio(input, out, errOut)),
@@ -171,14 +224,18 @@ func runInstallWithDeps(cmd *cobra.Command, deps installDependencies) error {
 	if err != nil {
 		return fmt.Errorf("locate repository: %w", err)
 	}
-	if state.Found {
-		return runExistingCloneInstall(cmd, deps, state.Root)
+	vendor, err := resolveGPUVendor(deps)
+	if err != nil {
+		return fmt.Errorf("resolver vendor de GPU: %w", err)
 	}
-	return runMissingCloneInstall(cmd, deps)
+	if state.Found {
+		return runExistingCloneInstall(cmd, deps, state.Root, vendor)
+	}
+	return runMissingCloneInstall(cmd, deps, vendor)
 }
 
 // runExistingCloneInstall preserves the current single-plan flow.
-func runExistingCloneInstall(cmd *cobra.Command, deps installDependencies, repoRoot string) error {
+func runExistingCloneInstall(cmd *cobra.Command, deps installDependencies, repoRoot string, vendor plan.GPUVendor) error {
 	selected, err := deps.runMenu(deps.input, deps.out, deps.errOut)
 	if err != nil {
 		return err
@@ -198,6 +255,7 @@ func runExistingCloneInstall(cmd *cobra.Command, deps installDependencies, repoR
 		Mode:            "user",
 		Groups:          selected.Groups,
 		ExcludePackages: selected.Excluded,
+		GPUVendor:       vendor,
 	}
 	installationPlan, err := newInstallPlanner().Build(repoRoot, homeDir, options)
 	if err != nil {
@@ -225,7 +283,7 @@ func runExistingCloneInstall(cmd *cobra.Command, deps installDependencies, repoR
 // read-only; package execution and repository acquisition happen only after the
 // single authorization; configuration is built from the acquired repository and
 // displayed before the managed transaction runs.
-func runMissingCloneInstall(cmd *cobra.Command, deps installDependencies) error {
+func runMissingCloneInstall(cmd *cobra.Command, deps installDependencies, vendor plan.GPUVendor) error {
 	selected, err := deps.runMenu(deps.input, deps.out, deps.errOut)
 	if err != nil {
 		return err
@@ -253,6 +311,7 @@ func runMissingCloneInstall(cmd *cobra.Command, deps installDependencies) error 
 		Mode:            "user",
 		Groups:          selected.Groups,
 		ExcludePackages: selected.Excluded,
+		GPUVendor:       vendor,
 	}
 	planner := deps.packagePlanner()
 	run := planner.StartRun(options)
@@ -397,9 +456,17 @@ func runMissingCloneInstall(cmd *cobra.Command, deps installDependencies) error 
 }
 
 // runInstall is the Cobra entry point. It delegates to runInstallWithDeps with
-// production dependencies.
+// production dependencies, pre-validating the --vendor flag answer.
 func runInstall(cmd *cobra.Command, _ []string) error {
-	return runInstallWithDeps(cmd, defaultInstallDependencies(cmd))
+	deps := defaultInstallDependencies(cmd)
+	if raw, _ := cmd.Flags().GetString("vendor"); raw != "" {
+		vendor, ok := plan.ParseGPUVendor(raw)
+		if !ok {
+			return fmt.Errorf("invalid --vendor %q: valid values are amd, nvidia, intel, none", raw)
+		}
+		deps.vendor = vendor
+	}
+	return runInstallWithDeps(cmd, deps)
 }
 
 // newInstallPackagePlanner returns a planner for the repository-independent
