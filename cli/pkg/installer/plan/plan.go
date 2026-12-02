@@ -66,6 +66,12 @@ type ExternalAction struct {
 type Target struct {
 	Source         string
 	ResolvedSource string
+	// Prune lists tree-relative, slash-separated entries that a CopyTree
+	// target must not manage: the tree copy skips them, the destination's own
+	// copy is preserved when present (seeded from the source when absent),
+	// and directory pre-state digests exclude them. This is how user-owned
+	// content inside a managed tree is exempted from overwrite and drift.
+	Prune []string
 	// SourceDigest is empty only for legacy direct Target construction. Planner-built
 	// targets always set it and SourceBinding; an empty value never disables binding
 	// validation for other targets in the same plan.
@@ -370,6 +376,11 @@ func base64PathEscape(p string) string {
 func cloneTargets(ts []Target) []Target {
 	out := make([]Target, len(ts))
 	copy(out, ts)
+	for i := range out {
+		if out[i].Prune != nil {
+			out[i].Prune = append([]string(nil), out[i].Prune...)
+		}
+	}
 	return out
 }
 
@@ -437,6 +448,7 @@ func fingerprint(plan *InstallationPlan) (string, error) {
 			SourceBinding:  t.SourceBinding,
 			Destination:    t.Destination,
 			Kind:           string(t.Kind),
+			Prune:          t.Prune,
 			PreState: canonicalPreState{
 				Type:      string(t.PreState.Type),
 				Mode:      uint32(t.PreState.Mode),
@@ -508,6 +520,7 @@ type canonicalTarget struct {
 	Kind           string            `json:"kind"`
 	PreState       canonicalPreState `json:"pre_state"`
 	BackupPath     string            `json:"backup_path"`
+	Prune          []string          `json:"prune,omitempty"`
 }
 
 type canonicalAction struct {

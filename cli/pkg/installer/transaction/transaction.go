@@ -53,7 +53,24 @@ func New(p plan.InstallationPlan, opts ...Option) *Transaction {
 	for _, opt := range opts {
 		opt(t)
 	}
+	// Pruned tree entries (user-owned content inside a managed tree) are
+	// excluded from every pre-state digest the transaction computes: the
+	// destination TOCTOU guard, backup validation and the installed identity
+	// must all ignore them, exactly like planning did.
+	t.reader = plan.PruneStateReader(t.reader, plan.PrunePathsByDestination(t.plan.ManagedTargets()))
 	return t
+}
+
+// pruneSet returns the tree-relative excluded entries of a target as a set.
+func pruneSet(pruned []string) map[string]struct{} {
+	if len(pruned) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(pruned))
+	for _, rel := range pruned {
+		set[filepath.ToSlash(filepath.Clean(rel))] = struct{}{}
+	}
+	return set
 }
 
 // Inventory returns the current inventory. It is nil before Prepare is called.
@@ -1306,6 +1323,14 @@ func (t *Transaction) commitTree(tgt plan.Target, boundSource *os.File, parent, 
 		return fmt.Errorf("chmod staging directory: %w", err)
 	}
 
+	// Rehydrate pruned entries before the destination is relocated: the
+	// destination's own copy of user-owned content wins, and an absent entry
+	// is seeded from the artifact so a fresh machine still gets the file.
+	if err := t.rehydratePrunedEntries(tgt, tmpDir); err != nil {
+		_ = t.fs.RemoveAll(tmpDir)
+		return fmt.Errorf("rehydrate pruned entries: %w", err)
+	}
+
 	if tgt.PreState.Type != plan.StateAbsent {
 		entry := t.inventoryEntry(tgt.Destination)
 		trashPath := tmpDir + ".dots-trash"
@@ -1387,6 +1412,134 @@ func (t *Transaction) commitTree(tgt plan.Target, boundSource *os.File, parent, 
 	return nil
 }
 
+// rehydratePrunedEntries copies each pruned entry of a tree target into the
+// staged tree: the destination's own copy when present (never overwritten,
+// even if its bytes differ from the artifact), or the artifact's copy when the
+// destination lacks it (seed only when absent). It must run while the current
+// destination is still in place.
+func (t *Transaction) rehydratePrunedEntries(tgt plan.Target, stageDir string) error {
+	if len(tgt.Prune) == 0 {
+		return nil
+	}
+	source := resolvedSource(tgt)
+	for _, rel := range tgt.Prune {
+		relPath := filepath.FromSlash(filepath.Clean(rel))
+		if relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("pruned entry %q escapes the tree", rel)
+		}
+		userPath := filepath.Join(tgt.Destination, relPath)
+		stagePath := filepath.Join(stageDir, relPath)
+		userInfo, err := t.fs.Lstat(userPath)
+		switch {
+		case err == nil:
+			// The user owns this content: preserve their bytes, mode and link.
+			if err := t.copyTreeEntry(userPath, userInfo, stagePath); err != nil {
+				return fmt.Errorf("preserve user-owned entry %q: %w", rel, err)
+			}
+		case errors.Is(err, os.ErrNotExist):
+			srcPath := filepath.Join(source, relPath)
+			srcInfo, srcErr := t.fs.Lstat(srcPath)
+			if errors.Is(srcErr, os.ErrNotExist) {
+				// Nothing to seed: neither the destination nor the artifact
+				// has content at this path.
+				continue
+			}
+			if srcErr != nil {
+				return fmt.Errorf("stat source entry %q: %w", rel, srcErr)
+			}
+			if err := t.copyTreeEntry(srcPath, srcInfo, stagePath); err != nil {
+				return fmt.Errorf("seed user-owned entry %q: %w", rel, err)
+			}
+		default:
+			return fmt.Errorf("stat user-owned entry %q: %w", rel, err)
+		}
+	}
+	return nil
+}
+
+// copyTreeEntry copies one filesystem object (recursively for directories)
+// into the staged tree, preserving the mode of the object being copied.
+func (t *Transaction) copyTreeEntry(src string, srcInfo os.FileInfo, dst string) error {
+	if err := t.fs.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return fmt.Errorf("create staging parent: %w", err)
+	}
+	mode := chmodMode(srcInfo.Mode())
+	switch {
+	case srcInfo.Mode()&os.ModeSymlink != 0:
+		link, err := t.fs.Readlink(src)
+		if err != nil {
+			return fmt.Errorf("read link: %w", err)
+		}
+		if err := t.fs.Symlink(link, dst); err != nil {
+			return fmt.Errorf("create link: %w", err)
+		}
+	case srcInfo.IsDir():
+		if err := t.fs.Mkdir(dst, mode); err != nil {
+			return fmt.Errorf("create directory: %w", err)
+		}
+		entries, err := t.fs.ReadDir(src)
+		if err != nil {
+			return fmt.Errorf("read directory: %w", err)
+		}
+		for _, entry := range entries {
+			childInfo, err := entry.Info()
+			if err != nil {
+				return fmt.Errorf("stat %q: %w", entry.Name(), err)
+			}
+			if childInfo.Mode()&os.ModeSocket != 0 {
+				// Runtime sockets are not portable content; the regular
+				// socket-preservation path already handles them.
+				continue
+			}
+			if err := t.copyTreeEntry(filepath.Join(src, entry.Name()), childInfo, filepath.Join(dst, entry.Name())); err != nil {
+				return err
+			}
+		}
+	case srcInfo.Mode().IsRegular():
+		in, err := t.fs.Open(src)
+		if err != nil {
+			return fmt.Errorf("open source: %w", err)
+		}
+		out, outName, err := t.fs.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".dots-staging-*")
+		if err != nil {
+			_ = in.Close()
+			return fmt.Errorf("stage file: %w", err)
+		}
+		if _, err := io.Copy(out, in); err != nil {
+			_ = in.Close()
+			_ = out.Close()
+			_ = t.fs.Remove(outName)
+			return fmt.Errorf("copy content: %w", err)
+		}
+		if err := out.Sync(); err != nil {
+			_ = in.Close()
+			_ = out.Close()
+			_ = t.fs.Remove(outName)
+			return fmt.Errorf("sync staged file: %w", err)
+		}
+		if err := out.Close(); err != nil {
+			_ = in.Close()
+			_ = t.fs.Remove(outName)
+			return fmt.Errorf("close staged file: %w", err)
+		}
+		if err := in.Close(); err != nil {
+			_ = t.fs.Remove(outName)
+			return fmt.Errorf("close source: %w", err)
+		}
+		if err := t.fs.Chmod(outName, mode); err != nil {
+			_ = t.fs.Remove(outName)
+			return fmt.Errorf("chmod staged file: %w", err)
+		}
+		if err := t.fs.Rename(outName, dst); err != nil {
+			_ = t.fs.Remove(outName)
+			return fmt.Errorf("commit staged file: %w", err)
+		}
+	default:
+		return fmt.Errorf("unsupported filesystem type %v", srcInfo.Mode())
+	}
+	return nil
+}
+
 // copyTreeBound copies the tree rooted at srcDir to dst while verifying each
 // entry against the planner-built manifest. Source-side operations are
 // descriptor-relative so a substituted symlink inside the source tree is never
@@ -1397,6 +1550,7 @@ func (t *Transaction) copyTreeBound(srcDir *os.File, prefix, dst string, tgt pla
 	for _, e := range manifest {
 		expected[e.RelativePath] = e
 	}
+	pruned := pruneSet(tgt.Prune)
 
 	entries, err := srcDir.ReadDir(-1)
 	if err != nil {
@@ -1417,12 +1571,18 @@ func (t *Transaction) copyTreeBound(srcDir *os.File, prefix, dst string, tgt pla
 		if prefix != "" {
 			rel = path.Join(prefix, name)
 		}
-		seen[rel] = struct{}{}
 
 		want, ok := expected[rel]
 		if !ok {
+			if _, excluded := pruned[rel]; excluded {
+				// Pruned entries are not managed content: the artifact may ship
+				// them, but they are never copied. The destination's own copy
+				// is rehydrated later.
+				continue
+			}
 			return &report.PlanDriftError{Target: tgt}
 		}
+		seen[rel] = struct{}{}
 
 		var stat unix.Stat_t
 		if err := unix.Fstatat(int(srcDir.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
@@ -1561,6 +1721,7 @@ func (t *Transaction) verifyTreeManifest(srcDir *os.File, prefix string, tgt pla
 	for _, e := range manifest {
 		expected[e.RelativePath] = e
 	}
+	pruned := pruneSet(tgt.Prune)
 
 	entries, err := srcDir.ReadDir(-1)
 	if err != nil {
@@ -1581,12 +1742,17 @@ func (t *Transaction) verifyTreeManifest(srcDir *os.File, prefix string, tgt pla
 		if prefix != "" {
 			rel = path.Join(prefix, name)
 		}
-		seen[rel] = struct{}{}
 
 		want, ok := expected[rel]
 		if !ok {
+			if _, excluded := pruned[rel]; excluded {
+				// Pruned entries are not managed content and are not part of
+				// the binding: their presence in the artifact is tolerated.
+				continue
+			}
 			return fmt.Errorf("unexpected entry %q", rel)
 		}
+		seen[rel] = struct{}{}
 
 		var stat unix.Stat_t
 		if err := unix.Fstatat(int(srcDir.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {

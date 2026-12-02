@@ -94,13 +94,14 @@ type configPreflightResult struct {
 }
 
 type configStatusReport struct {
-	Current        string `json:"current"`
-	CurrentDigest  string `json:"current_digest,omitempty"`
-	Previous       string `json:"previous,omitempty"`
-	PreviousDigest string `json:"previous_digest,omitempty"`
-	RetentionCount int    `json:"retention_count"`
-	OrphanCount    int    `json:"orphan_count"`
-	Journal        string `json:"journal"`
+	Current        string   `json:"current"`
+	CurrentDigest  string   `json:"current_digest,omitempty"`
+	Previous       string   `json:"previous,omitempty"`
+	PreviousDigest string   `json:"previous_digest,omitempty"`
+	RetentionCount int      `json:"retention_count"`
+	OrphanCount    int      `json:"orphan_count"`
+	Journal        string   `json:"journal"`
+	UserOwned      []string `json:"user_owned"`
 }
 
 type configDiscoverer struct {
@@ -245,6 +246,10 @@ func buildConfigPlan(artifactRoot, home string, manifest release.Manifest, basel
 	if err != nil {
 		return plan.InstallationPlan{}, nil, err
 	}
+	if pruned := plan.PrunePathsByDestination(targets); len(pruned) != 0 {
+		reader = plan.PruneStateReader(reader, pruned)
+	}
+	userOwnedDestinations := userOwnedConfigDestinations(home)
 	themeCurrent := filepath.Join(home, ".local", "share", "moonarch", "themes", "current")
 	desired := make(map[string]struct{}, len(targets))
 	desiredKinds := make(map[string]plan.MutationKind, len(targets))
@@ -269,6 +274,12 @@ func buildConfigPlan(artifactRoot, home string, manifest release.Manifest, basel
 		if baselineCoveredByDesired(destination, desiredKinds) {
 			continue
 		}
+		if destinationCoversUserOwnedPath(destination, userOwnedDestinations) {
+			// The edition never manages user-owned content out of existence:
+			// removing a tree that holds (or is) a user-owned path would
+			// delete the user's bytes.
+			continue
+		}
 		targets = append(targets, plan.Target{
 			Destination: destination,
 			Kind:        plan.Remove,
@@ -285,6 +296,125 @@ func buildConfigPlan(artifactRoot, home string, manifest release.Manifest, basel
 		return plan.InstallationPlan{}, nil, err
 	}
 	return configPlan, bundles, nil
+}
+
+// userOwnedConfigDestinations maps the artifact-relative user-owned
+// declaration to absolute destinations under the given home.
+func userOwnedConfigDestinations(home string) []string {
+	var out []string
+	for _, rel := range release.UserOwnedArtifactPaths() {
+		trimmed := strings.TrimPrefix(rel, "home/")
+		if trimmed == rel {
+			continue
+		}
+		out = append(out, filepath.Join(home, filepath.FromSlash(trimmed)))
+	}
+	return out
+}
+
+// destinationCoversUserOwnedPath reports whether a destination is a user-owned
+// path, holds one inside it, or lives inside one.
+func destinationCoversUserOwnedPath(destination string, userOwnedDestinations []string) bool {
+	for _, owned := range userOwnedDestinations {
+		if destination == owned || pathWithin(destination, owned) || pathWithin(owned, destination) {
+			return true
+		}
+	}
+	return false
+}
+
+// patchUserOwnedTreeBaseline recomputes the expected pre-state of user-owned
+// tree destinations from the verified artifact of the recorded run. Inventories
+// written before the user-owned exemption stored whole-tree digests (the
+// artifact bytes of the user-owned file included); recomputing keeps those
+// baselines valid without a drift re-authorization. Inventories written after
+// the exemption already store pruned digests, and the recompute is a no-op for
+// them.
+//
+// When the retained artifact is not available, the recorded identity becomes
+// the tamper check: the destination is read on the basis the record was
+// written in and compared against the recorded digest. An intact tree is
+// adopted as the expected pre-state, drift-free by construction. Any
+// difference is unattributable — the user's own config, which is not drift,
+// or managed content, which is — and must not be guessed: the function
+// returns an error naming the tree and the two ways out, and nothing is
+// written. Keeping the recorded identity in that case would fabricate false
+// replacement evidence for an intact tree; deleting the entry would fall
+// through resolveConfigPreState to StateAbsent (per-target inventories never
+// carry a StateDirectory ancestor, so its legacy path cannot fire) and
+// fabricate creation-pre evidence instead; adopting the current state without
+// verification blinds the apply to genuine managed modifications.
+func patchUserOwnedTreeBaseline(baseline configBaseline, inventory *transaction.Inventory, paths configPaths) error {
+	if baseline == nil || inventory == nil || inventory.ReleaseProvenance == nil || inventory.ReleaseProvenance.Digest == "" {
+		return nil
+	}
+	artifactRoot := filepath.Join(paths.artifacts, inventory.ReleaseProvenance.Digest)
+	userOwned := userOwnedConfigDestinations(paths.home)
+	for _, entry := range inventory.Entries {
+		destination := filepath.Clean(entry.Target.Destination)
+		if !destinationCoversUserOwnedPath(destination, userOwned) {
+			continue
+		}
+		if _, ok := baseline[destination]; !ok {
+			continue
+		}
+		rel, err := filepath.Rel(paths.home, destination)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		artifactRel := filepath.ToSlash(filepath.Join("home", rel))
+		pruned := release.PruneRelPaths(artifactRel)
+		if len(pruned) == 0 {
+			continue
+		}
+		excluded := make(map[string]struct{}, len(pruned))
+		for _, prunedEntry := range pruned {
+			excluded[prunedEntry] = struct{}{}
+		}
+		artifactPath := filepath.Join(artifactRoot, filepath.FromSlash(artifactRel))
+		// ReadPreStateExcluding reports a missing path as StateAbsent with a
+		// nil error, so the artifact reference is trusted only after Stat
+		// confirms a real directory is there.
+		if info, statErr := os.Stat(artifactPath); statErr == nil && info.IsDir() {
+			pre, readErr := plan.ReadPreStateExcluding(artifactPath, excluded)
+			if readErr == nil {
+				baseline[destination] = pre
+				continue
+			}
+		}
+		unchanged, verifyErr := destinationMatchesRecordedIdentity(destination, entry.InstalledDigest, len(entry.Target.Prune) == 0, excluded)
+		if verifyErr == nil && unchanged {
+			pre, adoptErr := plan.ReadPreStateExcluding(destination, excluded)
+			if adoptErr == nil {
+				baseline[destination] = pre
+				continue
+			}
+			verifyErr = adoptErr
+		}
+		// Do not offer --authorize-drift here: that flag needs an evidence token
+		// minted by the preflight, and this abort happens before the preflight
+		// runs. Naming an exit the user cannot execute sends them in circles.
+		return fmt.Errorf("cannot verify the managed content of %q: the retained artifact of the recorded run (%s) is not available and the tree changed since that run installed it; nothing was modified. Restore that run's artifact cache and retry", destination, inventory.ReleaseProvenance.Digest)
+	}
+	return nil
+}
+
+// destinationMatchesRecordedIdentity reports whether the destination still
+// carries the content recorded by the run: it is read on the basis the record
+// was written in (whole tree when the inventory predates the exemption,
+// pruned otherwise) and compared against the recorded digest.
+func destinationMatchesRecordedIdentity(destination, recorded string, legacyBasis bool, excluded map[string]struct{}) (bool, error) {
+	var pre plan.PreState
+	var err error
+	if legacyBasis {
+		pre, err = plan.DefaultStateReader().Read(destination)
+	} else {
+		pre, err = plan.ReadPreStateExcluding(destination, excluded)
+	}
+	if err != nil {
+		return false, err
+	}
+	return pre.Digest == recorded, nil
 }
 
 // resolveConfigPreState assigns the pre-installation state of a desired target.
@@ -350,7 +480,13 @@ func discoverConfigTargets(artifactRoot, home string, manifest release.Manifest)
 		if err != nil {
 			return fmt.Errorf("managed source %q: %w", rel, err)
 		}
-		targets = append(targets, plan.Target{Source: source, Destination: destination, Kind: kind})
+		target := plan.Target{Source: source, Destination: destination, Kind: kind}
+		if kind == plan.CopyTree {
+			// User-owned entries inside the tree stay out of the managed
+			// content: the declaration in pkg/release names them once.
+			target.Prune = release.PruneRelPaths(rel)
+		}
+		targets = append(targets, target)
 		return nil
 	}
 
@@ -521,7 +657,14 @@ func loadConfigBaseline(state *release.State, paths configPaths) (configBaseline
 				return nil, fmt.Errorf("inventory %q provenance does not match current verified identity", state.LastCompletedRunID)
 			}
 		}
-		return baselineFromInventory(inventory)
+		baseline, err := baselineFromInventory(inventory)
+		if err != nil {
+			return nil, err
+		}
+		if err := patchUserOwnedTreeBaseline(baseline, inventory, paths); err != nil {
+			return nil, err
+		}
+		return baseline, nil
 	}
 	if state.Current != nil {
 		return nil, errors.New("verified current identity has no completed inventory baseline")
@@ -540,6 +683,11 @@ func loadConfigBaseline(state *release.State, paths configPaths) (configBaseline
 		}
 		baseline, err := baselineFromInventory(inventory)
 		if err == nil {
+			// An unverifiable user-owned tree stops the scan too: adopting an
+			// older run's baseline instead would sweep the problem under.
+			if patchErr := patchUserOwnedTreeBaseline(baseline, inventory, paths); patchErr != nil {
+				return nil, patchErr
+			}
 			return baseline, nil
 		}
 	}
@@ -758,6 +906,9 @@ func checkConfigPreflight(configPlan plan.InstallationPlan, reader plan.StateRea
 	if reader == nil {
 		return configPreflightResult{}, errors.New("config preflight state reader is unavailable")
 	}
+	// User-owned content inside managed trees must never surface as drift:
+	// the pre-state comparison excludes pruned entries on both sides.
+	reader = plan.PruneStateReader(reader, plan.PrunePathsByDestination(configPlan.ManagedTargets()))
 	observations := make([]release.EvidenceObservation, 0)
 	for _, target := range configPlan.ManagedTargets() {
 		actual, err := reader.Read(target.Destination)
@@ -1423,6 +1574,7 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 		RetentionCount: retained,
 		OrphanCount:    orphans,
 		Journal:        journalState,
+		UserOwned:      release.UserOwnedDisplayPaths(),
 	}
 	if state.Current != nil {
 		report.Current = state.Current.Tag
@@ -1448,5 +1600,8 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 	fmt.Fprintf(out, "retained artifacts: %d\n", report.RetentionCount)
 	fmt.Fprintf(out, "orphan artifacts: %d\n", report.OrphanCount)
 	fmt.Fprintf(out, "journal: %s\n", report.Journal)
+	for _, owned := range report.UserOwned {
+		fmt.Fprintf(out, "user-owned: %s\n", owned)
+	}
 	return nil
 }
