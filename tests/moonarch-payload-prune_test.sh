@@ -222,6 +222,32 @@ grep -Fq "$canonical_selene" "$error_output" || fail 'symlinked Selene shell dir
 printf 'PASS: a symlinked Selene shell dir is refused with its target intact\n'
 pass_count=$((pass_count + 1))
 
+# A symlinked PARENT above the shell dir is the case the symlink check cannot
+# see: `home/.config/quickshell` is the link and `selene` below it is a real
+# directory, so only the canonical containment check can stop the escape. This
+# scenario fails if that guard is removed, which the symlink scenario above
+# does not.
+new_case
+excluded_target="$case_dir/outside-parent"
+mkdir -p "$excluded_target/selene/openspec" "$excluded_target/selene/Services"
+printf 'keep\n' > "$excluded_target/selene/openspec/canary.md"
+printf 'keep\n' > "$excluded_target/selene/install.sh"
+printf '0.1.0\n' > "$excluded_target/selene/VERSION"
+mkdir -p "$payload/home/.config"
+ln -s "$excluded_target" "$payload/home/.config/quickshell"
+error_output="$case_dir/error"
+if run_prune "$payload" 2>"$error_output"; then
+    fail 'a shell dir reached through a symlinked parent succeeded'
+fi
+grep -Fq 'outside the payload root' "$error_output" \
+    || fail 'symlinked-parent error does not name the containment reason'
+[[ -f "$excluded_target/selene/openspec/canary.md" ]] \
+    || fail 'the containment refusal deleted openspec/canary.md outside the payload root'
+[[ -f "$excluded_target/selene/install.sh" ]] \
+    || fail 'the containment refusal deleted install.sh outside the payload root'
+printf 'PASS: a shell dir resolving outside the payload root is refused with its target intact\n'
+pass_count=$((pass_count + 1))
+
 # A payload root that is itself a git repository or linked worktree must be
 # refused: the payload-wide .git sweep would otherwise delete the caller's
 # version-control metadata instead of a disposable payload's scaffolding.
