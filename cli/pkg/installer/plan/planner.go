@@ -211,6 +211,14 @@ func (p *Planner) buildTargets(repoRoot, homeDir, runID string, rawTargets []Tar
 		if err != nil {
 			return nil, &PlanError{Phase: "source-check", Cause: err}
 		}
+		if len(t.Prune) > 0 && binding.Kind == "directory" {
+			filtered, digest, err := pruneTreeManifest(binding.TreeManifest, t.Prune)
+			if err != nil {
+				return nil, &PlanError{Phase: "source-check", Cause: err}
+			}
+			binding.TreeManifest = filtered
+			binding.Digest = digest
+		}
 		t.ResolvedSource = resolved
 		t.SourceDigest = binding.Digest
 		t.SourceBinding = binding

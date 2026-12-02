@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // StateReader captures pre-installation state without following symlinks.
@@ -24,6 +25,18 @@ func DefaultStateReader() StateReader {
 type defaultStateReader struct{}
 
 func (r *defaultStateReader) Read(path string) (PreState, error) {
+	return readPreState(path, nil)
+}
+
+// ReadPreStateExcluding reads the pre-state of path like DefaultStateReader,
+// except that directory digests skip the given tree-relative, slash-separated
+// entries (and anything below them). It is the mechanism that keeps user-owned
+// content inside a managed tree out of drift classification.
+func ReadPreStateExcluding(path string, excluded map[string]struct{}) (PreState, error) {
+	return readPreState(path, excluded)
+}
+
+func readPreState(path string, excluded map[string]struct{}) (PreState, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -46,7 +59,7 @@ func (r *defaultStateReader) Read(path string) (PreState, error) {
 		return PreState{Type: StateFile, Mode: supportedMode(mode), Digest: digest}, nil
 
 	case mode.IsDir():
-		digest, err := directoryDigest(path)
+		digest, err := directoryDigestExcluding(path, excluded)
 		if err != nil {
 			return PreState{}, fmt.Errorf("digest directory %q: %w", path, err)
 		}
@@ -93,7 +106,11 @@ type dirEntry struct {
 }
 
 func directoryDigest(path string) (string, error) {
-	entries, err := collectDirectoryEntries(path)
+	return directoryDigestExcluding(path, nil)
+}
+
+func directoryDigestExcluding(path string, excluded map[string]struct{}) (string, error) {
+	entries, err := collectDirectoryEntries(path, excluded)
 	if err != nil {
 		return "", err
 	}
@@ -106,7 +123,21 @@ func directoryDigest(path string) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func collectDirectoryEntries(root string) ([]dirEntry, error) {
+// excludedEntry reports whether a tree-relative path is excluded itself or
+// lives below an excluded entry.
+func excludedEntry(rel string, excluded map[string]struct{}) bool {
+	if _, ok := excluded[rel]; ok {
+		return true
+	}
+	for e := range excluded {
+		if strings.HasPrefix(rel, e+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func collectDirectoryEntries(root string, excluded map[string]struct{}) ([]dirEntry, error) {
 	var entries []dirEntry
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
@@ -121,6 +152,13 @@ func collectDirectoryEntries(root string) ([]dirEntry, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+
+		if excludedEntry(rel, excluded) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 
 		info, err := d.Info()
 		if err != nil {

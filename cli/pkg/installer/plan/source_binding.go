@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"syscall"
 
@@ -209,6 +210,30 @@ func hashFileDescriptor(f *os.File) (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+// pruneTreeManifest removes pruned tree-relative entries (and everything
+// below them) from a captured tree manifest and recomputes its digest. Pruned
+// entries are not managed content: the transaction tolerates them in the
+// source without copying them, and the destination's own copy wins.
+func pruneTreeManifest(manifest []TreeManifestEntry, pruned []string) ([]TreeManifestEntry, string, error) {
+	excluded := make(map[string]struct{}, len(pruned))
+	for _, rel := range pruned {
+		excluded[filepath.ToSlash(filepath.Clean(rel))] = struct{}{}
+	}
+	out := make([]TreeManifestEntry, 0, len(manifest))
+	for _, entry := range manifest {
+		if excludedEntry(entry.RelativePath, excluded) {
+			continue
+		}
+		out = append(out, entry)
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(data)
+	return out, hex.EncodeToString(sum[:]), nil
 }
 
 // buildTreeManifest walks dir descriptor-relative without following symlinks and
