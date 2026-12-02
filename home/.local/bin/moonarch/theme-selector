@@ -8,7 +8,7 @@ themes_real="$(realpath -e -- "$themes")" || {
 }
 current="$themes_real/current"
 id_pattern='^[a-z0-9][a-z0-9-]*$'
-required_files=(hyprland.conf hyprland.lua waybar.css ghostty.conf quickshell.json)
+required_files=(hyprland.conf hyprland.lua ghostty.conf quickshell.json)
 
 is_valid_id() {
     [[ "$1" =~ $id_pattern ]]
@@ -66,23 +66,12 @@ refresh_selene_best_effort() {
 }
 
 reload_consumers() {
-    local pgrep_status
-
     hyprctl reload || return 1
-    if pgrep -x waybar; then
-        pkill -SIGUSR2 waybar || return 1
-    else
-        pgrep_status=$?
-        [[ "$pgrep_status" -eq 1 ]] || return 1
-    fi
     refresh_selene_best_effort
 }
 
 refresh_best_effort() {
     hyprctl reload || true
-    if pgrep -x waybar; then
-        pkill -SIGUSR2 waybar || true
-    fi
     refresh_selene_best_effort
 }
 

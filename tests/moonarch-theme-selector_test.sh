@@ -68,8 +68,6 @@ make_bundle() {
     printf 'id = "%s"\n' "$id" > "$bundle/manifest.toml"
     printf '# hyprland %s\n' "$id" > "$bundle/hyprland.conf"
     printf 'return {}\n' > "$bundle/hyprland.lua"
-    printf '/* waybar %s */\n' "$id" > "$bundle/waybar.css"
-    printf '/* rofi %s */\n' "$id" > "$bundle/rofi.rasi"
     printf '# ghostty %s\n' "$id" > "$bundle/ghostty.conf"
     printf '{\n  "version": 1\n}\n' > "$bundle/quickshell.json"
 }
@@ -288,12 +286,17 @@ make_bundle tokyo-night
 make_bundle alpha
 ln -s tokyo-night "$themes/current"
 bundle_digest_before="$(sha256sum "$themes"/tokyo-night/* "$themes"/alpha/*)"
-assert_success env WAYBAR_RUNNING=0 MOONARCH_THEMES_ROOT="$themes" HOME="$test_home" PATH="$fake_bin:$PATH" COMMAND_LOG="$command_log" "$selector" alpha
+assert_success env MOONARCH_THEMES_ROOT="$themes" HOME="$test_home" PATH="$fake_bin:$PATH" COMMAND_LOG="$command_log" "$selector" alpha
 assert_current alpha
 bundle_digest_after="$(sha256sum "$themes"/tokyo-night/* "$themes"/alpha/*)"
 assert_eq "$bundle_digest_after" "$bundle_digest_before"
 grep -qx 'hyprctl reload' "$command_log" || fail 'Hyprland reload argv differs'
-grep -qx 'pgrep -x waybar' "$command_log" || fail 'Waybar process check argv differs'
+if grep -qx 'pgrep -x waybar' "$command_log"; then
+    fail 'selector still probes for the retired Waybar consumer'
+fi
+if grep -q '^pkill .*waybar' "$command_log"; then
+    fail 'selector still signals the retired Waybar consumer'
+fi
 grep -qx 'qs -c selene ipc call selene themeReload' "$command_log" || fail 'successful apply skipped Selene refresh'
 if grep -q 'ghostty' "$command_log"; then
     fail 'selector invoked an unsupported Ghostty reload'
@@ -315,16 +318,6 @@ grep -c '^qs -c selene ipc call selene themeReload$' "$command_log" | grep -qx '
 printf 'PASS: reload failure restores prior link\n'
 pass_count=$((pass_count + 1))
 
-new_case
-make_bundle tokyo-night
-make_bundle alpha
-ln -s tokyo-night "$themes/current"
-assert_failure env PKILL_FAIL=1 MOONARCH_THEMES_ROOT="$themes" HOME="$test_home" PATH="$fake_bin:$PATH" COMMAND_LOG="$command_log" WAYBAR_RUNNING=1 "$selector" alpha
-assert_current tokyo-night
-grep -c '^pkill -SIGUSR2 waybar$' "$command_log" | grep -qx '2' || fail 'rollback did not retry Waybar reload'
-grep -c '^qs -c selene ipc call selene themeReload$' "$command_log" | grep -qx '1' || fail 'Waybar rollback refresh skipped Selene reload'
-printf 'PASS: Waybar reload failure restores prior link\n'
-pass_count=$((pass_count + 1))
 
 grep -Fqx 'local theme_path = os.getenv("HOME") .. "/.local/share/moonarch/themes/current/hyprland.lua"' "$repo_root/home/.config/hypr/hyprland.lua" || fail 'Hyprland Lua does not select the current theme fragment'
 grep -Fq 'pcall(dofile, theme_path)' "$repo_root/home/.config/hypr/hyprland.lua" || fail 'Hyprland Lua does not load the selected theme fragment'
