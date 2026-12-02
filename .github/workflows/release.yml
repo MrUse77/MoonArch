@@ -136,7 +136,11 @@ jobs:
           payload="$RUNNER_TEMP/config-payload"
           mkdir -p "$payload" dist
           cp -a home assets "$payload/"
-          find "$payload" -name .git -exec rm -rf -- {} +
+          # Prune the Selene submodule scaffolding BEFORE the manifest catalog
+          # is built (below): the CLI's manifestDeclaresRoot rejects any source
+          # absent from the catalog, so pruning later would break admission.
+          # The .git sweep lives inside the script.
+          bash scripts/prune-payload.sh "$payload"
           rm -f "$payload/home/.local/share/moonarch/themes/current"
           PAYLOAD="$payload" python3 - <<'PY'
           import hashlib, json, os, stat
