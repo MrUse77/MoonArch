@@ -15,17 +15,125 @@
 -- package.path to "<config>/?.lua;<config>/?/init.lua", so no manual entry is needed.
 local smw_ok, smw = pcall(require, "plugins.split-monitor-workspaces")
 
+-------------------------------
+---- MACHINE FACTS (S2) ----
+-------------------------------
+
+-- MoonArch machine facts (odd/tasks/machine-facts-1.0.md) live in
+-- ~/.config/moonarch/settings.toml as flat `key = value` lines, where an
+-- absent key means "use the default" (same rule as the shell's shell.json).
+-- The reader mirrors the manifest.toml probe below: io.open + string.match;
+-- Hyprland's Lua ships no TOML/JSON library and none is added here.
+-- An invalid value falls back to the default instead of raising: a hard error
+-- at config load would leave the session with no compositor config. Each
+-- fallback is recorded in moonarch.warnings so `moonarch config status` can
+-- report it later.
+
+moonarch = { warnings = {} }
+
+local settings = {}
+local settings_file = io.open(os.getenv("HOME") .. "/.config/moonarch/settings.toml", "r")
+if settings_file then
+	local settings_text = settings_file:read("*a")
+	settings_file:close()
+	for line in settings_text:gmatch("[^\r\n]+") do
+		local key, raw = line:match("^%s*([%w_]+)%s*=%s*(.+)$")
+		if key then
+			raw = raw:match("^%s*(.-)%s*$")
+			if raw:sub(1, 1) ~= '"' then -- strip inline comments only on unquoted values
+				raw = raw:match("^(.-)%s*#.*$") or raw
+				raw = raw:match("^%s*(.-)%s*$")
+			end
+			settings[key] = raw
+		end
+	end
+end
+
+-- fact("key", default): the settings value for key, coerced to the default's
+-- type, or the default itself when the key is absent or its value is invalid.
+local function fact(key, default)
+	local raw = settings[key]
+	if raw == nil then
+		return default
+	end
+	local value
+	if type(default) == "number" then
+		value = tonumber(raw)
+	elseif type(default) == "boolean" then
+		if raw == "true" then
+			value = true
+		elseif raw == "false" then
+			value = false
+		end
+	else
+		value = raw:match('^"(.*)"$') or raw:match("^'(.*)'$") or raw
+		if value == "" then
+			value = nil
+		end
+	end
+	if value == nil then
+		table.insert(moonarch.warnings,
+			"settings.toml: invalid value for '" .. key .. "' ('" .. raw .. "'), using the default")
+		return default
+	end
+	return value
+end
+
+-- One key drives the workspace count on both sides: the compositor reads
+-- workspaces_per_monitor and exports it for the shell, whose resolution order
+-- is env -> setting -> default 5 (clamp 1..64). Exported here, BEFORE the
+-- autostart block that launches the shell, so the shell already sees it.
+local workspaces_per_monitor = fact("workspaces_per_monitor", 5)
+hl.env("SHELL_WORKSPACES_PER_MONITOR", tostring(workspaces_per_monitor))
+
 ------------------
 ---- MONITORS ----
 ------------------
 
 -- See https://wiki.hypr.land/Configuring/Basics/Monitors/
-hl.monitor({
-	output = "",
-	mode = "preferred",
-	position = "auto",
-	scale = 1,
-})
+-- Declared monitors (monitor_1, monitor_2, ... in settings.toml, each a full
+-- Hyprland spec string "output, mode, position, scale") become named monitor
+-- rules, in order. Without any of them, keep today's behaviour: one
+-- preferred/auto catch-all and no named rules, so Hyprland autodetects.
+local function monitor_rule(spec)
+	local fields = {}
+	for field in spec:gmatch("[^,]+") do
+		fields[#fields + 1] = field:match("^%s*(.-)%s*$")
+	end
+	local _, commas = spec:gsub(",", "")
+	if #fields ~= commas + 1 or #fields < 3 or fields[1] == "" then
+		table.insert(moonarch.warnings,
+			"settings.toml: invalid monitor spec '" .. spec .. "', monitor ignored")
+		return nil
+	end
+	return {
+		output = fields[1],
+		mode = fields[2],
+		position = fields[3],
+		scale = tonumber(fields[4]) or 1,
+	}
+end
+
+local named_monitors = 0
+local monitor_index = 1
+while settings["monitor_" .. monitor_index] do
+	local spec = fact("monitor_" .. monitor_index, nil)
+	local rule = spec and monitor_rule(spec)
+	if rule then
+		hl.monitor(rule)
+		named_monitors = named_monitors + 1
+	end
+	monitor_index = monitor_index + 1
+end
+
+if named_monitors == 0 then
+	hl.monitor({
+		output = "",
+		mode = "preferred",
+		position = "auto",
+		scale = 1,
+	})
+end
 
 -- Workspaces are auto-created; explicit declarations are optional in Lua.
 -- We keep them here for clarity.
@@ -35,9 +143,9 @@ hl.workspace_rule({ workspace = "3" })
 hl.workspace_rule({ workspace = "4" })
 hl.workspace_rule({ workspace = "5" })
 
--- split-monitor-workspaces Lua package: 5 workspaces per monitor
+-- split-monitor-workspaces Lua package: workspaces_per_monitor machine fact
 if smw_ok then smw.setup({
-	workspace_count = 5,
+	workspace_count = workspaces_per_monitor,
 	keep_focused = 1,
 	enable_notifications = 1,
 	enable_persistent_workspaces = 1,
@@ -67,7 +175,9 @@ hl.on("hyprland.start", function()
 	hl.exec_cmd(
 		"/usr/lib/hyprpolkitagent/hyprpolkitagent & hyprctl setcursor volantes_cursors 24 & qs -c selene & hyprsunset"
 	)
-	hl.exec_cmd("hyprpm reload -n & hyprpaper & corectrl & /usr/lib/xdg-desktop-portal-hyprland")
+	-- corectrl es opcional: sólo existe en una máquina cuyo install respondió AMD,
+	-- así que no se arranca a ciegas como si el vendor del autor fuera el de todos.
+	hl.exec_cmd("hyprpm reload -n & hyprpaper & (command -v corectrl >/dev/null 2>&1 && corectrl) & /usr/lib/xdg-desktop-portal-hyprland")
 	-- Idle management; the pgrep guard keeps a config reload from spawning a second instance
 	hl.exec_cmd("pgrep -x hypridle || hypridle")
 end)
@@ -132,8 +242,8 @@ hl.env("XDG_SESSION_DESKTOP", "Hyprland")
 
 hl.config({
 	general = {
-		gaps_in = 10,
-		gaps_out = 20,
+		gaps_in = fact("gaps_in", 10),
+		gaps_out = fact("gaps_out", 20),
 
 		-- Match Waybar's thin, theme-colored outline.
 		border_size = 1,
@@ -311,7 +421,7 @@ hl.config({
 
 hl.config({
 	input = {
-		kb_layout = "us,latam",
+		kb_layout = fact("kb_layout", "us,latam"),
 		kb_variant = "",
 		kb_model = "",
 		kb_options = "",
@@ -319,18 +429,18 @@ hl.config({
 
 		follow_mouse = 1,
 
-		sensitivity = 0, -- -1.0 - 1.0, 0 means no modification.
-		accel_profile = "flat",
+		sensitivity = fact("pointer_sensitivity", 0), -- -1.0 - 1.0, 0 means no modification.
+		accel_profile = fact("pointer_accel_profile", "flat"),
 
 		touchpad = {
-			natural_scroll = false,
+			natural_scroll = fact("touchpad_natural_scroll", false),
 		},
 	},
 })
 
 -- Gestures
 hl.gesture({
-	fingers = 3,
+	fingers = fact("gesture_fingers", 3),
 	direction = "horizontal",
 	action = "workspace",
 })
@@ -396,7 +506,7 @@ hl.bind(mainMod .. " + down", hl.dsp.focus({ direction = "down" }))
 
 -- Switch workspaces with mainMod + [1-N]: Nth workspace of the FOCUSED monitor.
 -- N comes from split-monitor-workspaces, so it survives a workspace_count or monitor change.
-local ws_count = smw_ok and smw.get_amount_of_workspaces() or 5
+local ws_count = smw_ok and smw.get_amount_of_workspaces() or workspaces_per_monitor
 for i = 1, ws_count do
 	local key = tostring(i)
 	if key == "10" then key = "0" end -- 10 maps to key 0 if a monitor ever holds 10

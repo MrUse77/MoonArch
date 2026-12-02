@@ -1,0 +1,46 @@
+# MoonArch — hechos de máquina declarables.
+#
+# Formato: `key = value` plano. La regla que atraviesa todo el archivo es
+# **ausente = default**: borrar una clave (o dejarla comentada, como están
+# todas acá) equivale exactamente a usar el valor por defecto. El archivo se
+# distribuye con todas las claves declaradas, comentadas y con su default a
+# la vista, para que sirva de documentación.
+#
+# Un valor inválido cae al default sin romper la carga del compositor; el
+# aviso queda registrado para que `moonarch config status` lo reporte.
+#
+# Este archivo es user-owned: editarlo no cuenta como drift.
+
+# Separación interna entre ventanas (px).
+# gaps_in = 10
+
+# Separación entre ventanas y el borde de pantalla (px).
+# gaps_out = 20
+
+# Workspaces por monitor. Una sola clave para los dos lados: el compositor la
+# lee y la exporta como SHELL_WORKSPACES_PER_MONITOR, y la shell resuelve
+# env -> setting -> default 5 (clamp 1..64), así que esta clave manda.
+# workspaces_per_monitor = 5
+
+# Layouts de teclado, separados por coma.
+# kb_layout = "us,latam"
+
+# Scroll natural del touchpad.
+# touchpad_natural_scroll = false
+
+# Sensibilidad del puntero, de -1.0 a 1.0 (0 = sin modificación).
+# pointer_sensitivity = 0
+
+# Perfil de aceleración del puntero: "flat" o "adaptive".
+# pointer_accel_profile = "flat"
+
+# Dedos del gesto de cambio de workspace.
+# gesture_fingers = 3
+
+# Reglas de monitor: una por clave numerada y consecutiva desde monitor_1,
+# cada una con la spec completa de Hyprland "<output>, <modo>, <posición>,
+# <escala>". Sin ninguna clave monitor_N, el compositor declara un único
+# monitor preferred/auto y Hyprland autodetecta. Descomentá y ajustá a tu
+# hardware:
+# monitor_1 = "DP-1, preferred, auto, 1"
+# monitor_2 = "HDMI-A-1, 1920x1080@60, auto, 1"
