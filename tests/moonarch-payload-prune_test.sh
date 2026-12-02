@@ -198,6 +198,77 @@ grep -Fq 'VERSION' "$error_output" || fail 'missing runtime path error does not 
 printf 'PASS: a payload missing a required runtime path fails loudly\n'
 pass_count=$((pass_count + 1))
 
+# A payload whose Selene shell dir is a symlink to a directory outside the
+# payload must be refused: the exclusion loop must never resolve through the
+# link and empty the target (the defect the find-sweep canary cannot catch).
+new_case
+build_fixture
+rm -rf -- "$selene"
+selene_target="$case_dir/outside/selene-target"
+mkdir -p -- "$selene_target"
+printf 'canary\n' > "$selene_target/canary.md"
+printf 'installer\n' > "$selene_target/install.sh"
+ln -s -- "$selene_target" "$selene"
+canonical_root="$(cd -- "$payload" && pwd -P)"
+canonical_selene="$canonical_root/home/.config/quickshell/selene"
+error_output="$case_dir/error"
+if run_prune "$payload" 2>"$error_output"; then
+    fail 'a payload with a symlinked Selene shell dir succeeded'
+fi
+grep -Fq 'symlink' "$error_output" || fail 'symlinked Selene shell dir error does not name the reason'
+grep -Fq "$canonical_selene" "$error_output" || fail 'symlinked Selene shell dir error does not name the path'
+[[ -f "$selene_target/canary.md" ]] || fail "the prune emptied the symlinked shell dir target: $selene_target/canary.md"
+[[ -f "$selene_target/install.sh" ]] || fail "the prune emptied the symlinked shell dir target: $selene_target/install.sh"
+printf 'PASS: a symlinked Selene shell dir is refused with its target intact\n'
+pass_count=$((pass_count + 1))
+
+# A payload root that is itself a git repository or linked worktree must be
+# refused: the payload-wide .git sweep would otherwise delete the caller's
+# version-control metadata instead of a disposable payload's scaffolding.
+new_case
+build_fixture
+mkdir -p -- "$payload/.git"
+printf 'ref\n' > "$payload/.git/HEAD"
+canonical_root="$(cd -- "$payload" && pwd -P)"
+error_output="$case_dir/error"
+if run_prune "$payload" 2>"$error_output"; then
+    fail 'a git worktree as payload root succeeded'
+fi
+grep -Fq 'git repository or worktree' "$error_output" || fail 'git worktree payload root error does not name the reason'
+grep -Fq "$canonical_root" "$error_output" || fail 'git worktree payload root error does not name the path'
+[[ -e "$payload/.git" ]] || fail 'the prune deleted the payload root .git'
+printf 'PASS: a git worktree is refused as the payload root\n'
+pass_count=$((pass_count + 1))
+
+# An empty VERSION is not a usable runtime: the guard must treat it as a
+# non-empty regular file, not just an existing path.
+new_case
+build_fixture
+: > "$selene/VERSION"
+error_output="$case_dir/error"
+if run_prune "$payload" 2>"$error_output"; then
+    fail 'a payload with an empty VERSION succeeded'
+fi
+grep -Fq 'VERSION' "$error_output" || fail 'empty VERSION error does not name VERSION'
+grep -Fq 'home/.config/quickshell/selene/VERSION' "$error_output" || fail 'empty VERSION error does not name the path'
+printf 'PASS: an empty VERSION fails the runtime guard\n'
+pass_count=$((pass_count + 1))
+
+# A regular file named Components is not a usable runtime either: the guard
+# must require a directory, matching the test suite's own invariant.
+new_case
+build_fixture
+rm -rf -- "$selene/Components"
+printf 'not a directory\n' > "$selene/Components"
+error_output="$case_dir/error"
+if run_prune "$payload" 2>"$error_output"; then
+    fail 'a payload whose Components is a regular file succeeded'
+fi
+grep -Fq 'Components' "$error_output" || fail 'regular-file Components error does not name Components'
+grep -Fq 'home/.config/quickshell/selene/Components' "$error_output" || fail 'regular-file Components error does not name the path'
+printf 'PASS: a regular-file Components fails the runtime guard\n'
+pass_count=$((pass_count + 1))
+
 rm -rf -- "$case_dir"
 
 printf 'PASS: %d MoonArch payload prune scenarios\n' "$pass_count"
