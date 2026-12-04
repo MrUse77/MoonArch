@@ -15,6 +15,15 @@ import (
 // Everything downstream — target discovery, apply, drift classification,
 // rollback removal exemptions and `moonarch config status` — derives from this
 // one declaration; there must be no scattered user-owned string literals.
+
+// ShellTreeArtifactPath is the artifact-relative root of the Selene shell
+// tree. It is excluded structurally, never by catalog declaration: an old
+// retained manifest still lists the tree, and the shell is not ours to write
+// even on rollback or when applying a pinned pre-change tag. A machine that
+// rolls back keeps the shell tree exactly as it is — the intended outcome,
+// not an error.
+const ShellTreeArtifactPath = "home/.config/quickshell"
+
 var userOwnedArtifactPaths = []string{
 	"home/.config/moonarch/settings.toml",
 	"home/.config/quickshell/selene/shell.json",
