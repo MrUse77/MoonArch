@@ -198,12 +198,14 @@ func ReadSeleneMarker(path string) (SeleneMarker, SeleneMarkerState, error) {
 // the format without breaking the other — except for the hardening below,
 // and except a duplicate of a key we do know, which stays corruption.
 //
-// Hardening in place of the unknown-key rule: a line whose key contains
-// `owner` without being exactly `owner` (compared case-insensitively) is
-// corruption. It intercepts `xowner=`, `OWNER=`, `ownerfoo=` and `owner =`
-// — a line that wants to decide ownership without being the owner line —
-// without closing the format: any other future key is ignored, as it is on
-// their side.
+// Hardening in place of the unknown-key rule: Selene's validator scans the
+// whole line for the word `owner`, so any line that carries it in any
+// position (compared case-insensitively) and is not exactly `owner=self` or
+// `owner=edition` is corruption for them — and now for us too. It intercepts
+// `xowner=`, `OWNER=`, `ownerfoo=`, `owner =` and `editor=owner` — a line
+// that wants to decide ownership, or mentions it, without being the owner
+// line — without closing the format: a line without the word is ignored, as
+// it is on their side, so any other future key or value stays tolerated.
 func parseSeleneMarker(data []byte) (SeleneMarker, SeleneMarkerState) {
 	var (
 		values     = make(map[string]string)
@@ -221,18 +223,28 @@ func parseSeleneMarker(data []byte) (SeleneMarker, SeleneMarkerState) {
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
+		// The hardening is the whole-line scan Selene runs: any line that
+		// contains the word `owner` case-insensitively and is not exactly
+		// `owner=self` or `owner=edition` corrupts the parse — the word in
+		// the key, in the value, around the separator or without one. A line
+		// that carries the word decides ownership or talks about it, and
+		// matching their scan closes the discrepancy where such a line would
+		// be valid for us and corrupt for them.
+		if strings.Contains(strings.ToLower(line), seleneMarkerOwnerKey) {
+			if line != seleneMarkerOwnerKey+"="+SeleneOwnerSelf && line != seleneMarkerOwnerKey+"="+SeleneOwnerEdition {
+				corrupt = true
+				continue
+			}
+			ownerCount++
+			ownerExact = seleneMarkerOwnerKey
+			values[seleneMarkerOwnerKey] = line[len(seleneMarkerOwnerKey)+1:]
+			continue
+		}
 		key, value, hasEquals := strings.Cut(line, "=")
 		if !hasEquals {
-			// A bare word cannot carry a value; if it wants to be the owner
-			// line, it is a malformed one, and a bare word that only resembles
-			// `owner` triggers the same hardening an `owner`-prefixed key
-			// would. Any other bare word is ignored.
-			bare := strings.TrimSpace(line)
-			if strings.EqualFold(bare, seleneMarkerOwnerKey) {
-				ownerCount++
-			} else if strings.Contains(strings.ToLower(bare), seleneMarkerOwnerKey) {
-				corrupt = true
-			}
+			// A bare word cannot carry a value, and a bare word without the
+			// word `owner` (handled above) cannot be the owner line either:
+			// it is ignored, like any unknown key.
 			continue
 		}
 		trimmedKey := strings.TrimSpace(key)
@@ -243,12 +255,6 @@ func parseSeleneMarker(data []byte) (SeleneMarker, SeleneMarkerState) {
 			continue
 		}
 		switch {
-		case trimmedKey == seleneMarkerOwnerKey:
-			ownerCount++
-			if line == seleneMarkerOwnerKey+"="+SeleneOwnerSelf || line == seleneMarkerOwnerKey+"="+SeleneOwnerEdition {
-				ownerExact = trimmedKey
-				values[seleneMarkerOwnerKey] = line[len(seleneMarkerOwnerKey)+1:]
-			}
 		case trimmedKey == seleneMarkerNameKey:
 			nameCount++
 			if line == seleneMarkerNameKey+"=selene" {
@@ -264,13 +270,9 @@ func parseSeleneMarker(data []byte) (SeleneMarker, SeleneMarkerState) {
 		default:
 			// A key the contract does not declare is ignored: Selene's
 			// validator ignores unknown keys, so a format either side extends
-			// must not corrupt the other's reader. The hardening is the one
-			// exception: a key that contains `owner` without being exactly
-			// `owner` wants to decide ownership while dodging the owner
-			// format, and it corrupts the parse.
-			if strings.Contains(strings.ToLower(trimmedKey), seleneMarkerOwnerKey) {
-				corrupt = true
-			}
+			// must not corrupt the other's reader. The whole-line scan above
+			// is the one exception, and it already fired: a line carrying the
+			// word `owner` never reaches this branch.
 		}
 	}
 	if nameCount > 1 || (nameCount == 1 && !nameExact) || ownerCount > 1 {

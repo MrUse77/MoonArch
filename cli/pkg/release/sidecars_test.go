@@ -221,6 +221,14 @@ func TestReadSeleneMarker(t *testing.T) {
 			{name: "owner line without equals", content: valid + "owner\n"},
 			{name: "uppercase OWNER key", content: valid + "OWNER=self\n"},
 			{name: "owner-prefixed key", content: valid + "ownerfoo=self\n"},
+			// The hardening scans the whole line, like Selene's validator does:
+			// the word in the value or inside another key is corrupt too.
+			{name: "the word in the value", content: valid + "editor=owner\n"},
+			{name: "the word inside another key", content: valid + "owner_prev=self\n"},
+			{name: "the word in the value, uppercase", content: valid + "editor=OWNER\n"},
+			{name: "the word inside another key, uppercase", content: valid + "OWNER_PREV=self\n"},
+			{name: "the word around the separator", content: valid + "owner self\n"},
+			{name: "the word after a comment-like key", content: valid + "note=the owner is here\n"},
 			{name: "name is not selene", content: "name=quickshell\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
 			{name: "name is absent", content: "version=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
 			{name: "duplicated name", content: "name=selene\nname=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
@@ -246,10 +254,11 @@ func TestReadSeleneMarker(t *testing.T) {
 }
 
 // A key the contract does not declare is ignored, not corruption: Selene's
-// validator only looks at owner lines and demands name=selene, so any of the
-// two sides may extend the format without breaking the other. Only a key
-// that wants to be the owner line without being exactly owner is corrupt
-// (the hardening), and only a duplicate of a known key is corruption.
+// validator ignores lines without the word `owner` and demands name=selene,
+// so any of the two sides may extend the format without breaking the other.
+// Only a line that carries the word `owner` without being exactly the owner
+// line is corrupt (the whole-line hardening, the same scan they run), and
+// only a duplicate of a known key is corruption.
 func TestReadSeleneMarkerIgnoresUnknownKeys(t *testing.T) {
 	t.Parallel()
 	valid := "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"
@@ -271,6 +280,18 @@ func TestReadSeleneMarkerIgnoresUnknownKeys(t *testing.T) {
 		{
 			name:    "an owner-like key with non-ascii bytes is not the owner line",
 			content: valid + "own\u00e9r=self\n",
+			want:    SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
+		},
+		{
+			// The whole-line scan is for the word `owner` only: a value that
+			// merely carries the letters of another key stays valid.
+			name:    "a value with the letters of another key",
+			content: valid + "note=name installed_at updated_at\n",
+			want:    SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
+		},
+		{
+			name:    "a key with a value mentioning another key",
+			content: valid + "seeded_by=name\n",
 			want:    SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
 		},
 		{
