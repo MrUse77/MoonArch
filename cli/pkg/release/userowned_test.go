@@ -8,6 +8,7 @@ func TestUserOwnedArtifactPathsDeclaration(t *testing.T) {
 	want := []string{
 		"home/.config/moonarch/settings.toml",
 		"home/.config/quickshell/selene/shell.json",
+		"home/.zshrc.local",
 	}
 	got := UserOwnedArtifactPaths()
 	if len(got) != len(want) {
@@ -32,6 +33,7 @@ func TestIsUserOwnedArtifactPath(t *testing.T) {
 	}{
 		{"home/.config/moonarch/settings.toml", true},
 		{"home/.config/quickshell/selene/shell.json", true},
+		{"home/.zshrc.local", true},
 		{"home/.config/quickshell/selene/shell.qml", false},
 		{"home/.config/moonarch/settings.toml.bak", false},
 		{"home/.zshrc", false},
@@ -51,6 +53,7 @@ func TestPruneRelPaths(t *testing.T) {
 	}{
 		{"home/.config/moonarch", []string{"settings.toml"}},
 		{"home/.config/quickshell", []string{"selene/shell.json"}},
+		{"home", []string{".config/moonarch/settings.toml", ".config/quickshell/selene/shell.json", ".zshrc.local"}},
 		{"home/.config/quickshell/selene", []string{"shell.json"}},
 		{"home/.zshrc", nil},
 		{"home/.config/quickshell/selene/Modules", nil},
@@ -73,6 +76,7 @@ func TestUserOwnedDisplayPaths(t *testing.T) {
 	want := []string{
 		"~/.config/moonarch/settings.toml",
 		"~/.config/quickshell/selene/shell.json",
+		"~/.zshrc.local",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("UserOwnedDisplayPaths() = %v, want %v", got, want)
