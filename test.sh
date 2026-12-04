@@ -25,6 +25,11 @@ echo "================================================="
 bash "$repo_root/tests/moonarch-zshrc-local_test.sh"
 
 echo "================================================="
+echo "  Validating the release tag classifier"
+echo "================================================="
+bash "$repo_root/tests/release-tag_test.sh"
+
+echo "================================================="
 echo "  Building isolated Arch Linux test environment"
 echo "================================================="
 docker build -t "$image" -f "$repo_root/Dockerfile.test" "$repo_root"
