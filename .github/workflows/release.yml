@@ -25,11 +25,13 @@ jobs:
           cache-dependency-path: cli/go.sum
 
       - name: Validate SemVer tag
+        id: validate_tag
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tag '$TAG' does not match SemVer vMAJOR.MINOR.PATCH"
-            exit 1
+          verdict="$(bash scripts/validate-release-tag.sh "$GITHUB_REF_NAME")"
+          if [ "$verdict" = "prerelease" ]; then
+            echo 'flags=--prerelease' >> "$GITHUB_OUTPUT"
+          else
+            echo 'flags=--latest' >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build binaries
@@ -68,7 +70,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" \
-            --latest \
+            ${{ steps.validate_tag.outputs.flags }} \
             --title "$GITHUB_REF_NAME" \
             --notes-file /tmp/changelog.md \
             cli/dist/moonarch-cli-* cli/dist/SHA256SUMS.txt
@@ -118,10 +120,24 @@ jobs:
           submodules: recursive
 
       - name: Validate config tag and materialized submodules
+        id: validate_tag
         run: |
-          if ! [[ "$GITHUB_REF_NAME" =~ ^config-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Tag '$GITHUB_REF_NAME' must match config-vMAJOR.MINOR.PATCH"
+          case "$GITHUB_REF_NAME" in
+            config-v*) ;;
+            *)
+              echo "::error::Tag '$GITHUB_REF_NAME' must match config-vMAJOR.MINOR.PATCH"
+              exit 1
+              ;;
+          esac
+          verdict="$(bash scripts/validate-release-tag.sh "${GITHUB_REF_NAME#config-}")"
+          # The config line has never shipped prereleases: keep it stable-only
+          # so this change cannot widen what a config tag may publish.
+          if [ "$verdict" != "stable" ]; then
+            echo "::error::config releases must be stable tags (got $verdict)" >&2
             exit 1
+          fi
+          if [ "$verdict" = "prerelease" ]; then
+            echo 'flags=--prerelease' >> "$GITHUB_OUTPUT"
           fi
           submodule_status="$(git submodule status --recursive)"
           if grep -Eq '^[-+U]' <<<"$submodule_status"; then
@@ -203,7 +219,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" --verify-tag --latest=false \
+          gh release create "$TAG" \
+            ${{ steps.validate_tag.outputs.flags }} \
+            --verify-tag --latest=false \
             --title "$TAG" --notes "Immutable MoonArch configuration $TAG." \
             "dist/$TAG.tar.zst" "dist/$TAG.tar.zst.sha256" "dist/$TAG.manifest.json"
           gh api "repos/${GITHUB_REPOSITORY}/releases/latest" > "$RUNNER_TEMP/latest-after.json"

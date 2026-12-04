@@ -66,6 +66,8 @@ jobs:
               - 'tests/moonarch-zshrc-local_test.sh'
               - 'tests/moonarch-vcs-metadata_test.sh'
               - 'tests/release-bridge_test.sh'
+              - 'tests/release-tag_test.sh'
+              - 'scripts/validate-release-tag.sh'
               - '.github/workflows/release.yml'
               - '.github/workflows/ci.yml'
             docs:
