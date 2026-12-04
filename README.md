@@ -31,6 +31,11 @@ Configuración personal para Arch Linux con Hyprland.
 > `quickshell.json` de cada bundle, con prioridad sobre la derivación desde
 > `ghostty.conf`. El fragmento `waybar.css` ya no forma parte de un bundle.
 >
+> La shell **no es parte de los configs**: el instalador la instala como
+> componente obligatorio ejecutando el `install.sh` propio de Selene en su
+> tag de release más nuevo, y no se gestiona como target de stow ni viaja en
+> el payload de las ediciones.
+>
 > El formato de temas — archivos obligatorios, los trece tokens y cómo se agrega un
 > tema — está en [`docs/theme-format.md`](docs/theme-format.md).
 
@@ -110,6 +115,7 @@ Luego ejecuta automáticamente:
 10. Habilitar servicios (`upower`, `power-profiles-daemon`)
 11. Configurar variables de entorno Qt/Wayland en `/etc/profile.d/`
 12. Si seleccionaste plugins de Hyprland, informar que quedaron diferidos para el segundo paso
+13. Instalar Selene como componente obligatorio ejecutando el `install.sh` propio de la shell en su tag de release más nuevo (no es un target de stow ni parte de los configs)
 
 Los plugins seleccionados no bloquean la instalación principal. Después de iniciar Hyprland, ejecutá:
 
@@ -256,7 +262,6 @@ dotfiles/
 │   │   ├── gtk-4.0/        # Tema GTK4
 │   │   ├── hypr/           # Hyprland, hyprlock, hyprpaper, hypridle, hyprsunset
 │   │   ├── nvim/           # Config de Neovim (submodule → MrUse77/Nvim-config)
-│   │   ├── quickshell/     # Shell de escritorio Selene (submodule → MrUse77/Selene-Shell)
 │   │   ├── yazi/
 │   │   └── zellij/
 │   ├── .local/
@@ -285,8 +290,9 @@ dotfiles/
 
 > Las configuraciones de `wofi`, `nwg-drawer`, `nwg-dock-hyprland`, `eww`,
 > `dunst`, `waybar` y `rofi` fueron eliminadas del repo, y ninguno de esos
-> paquetes se instala ya. El shell de escritorio
-> vive ahora en `home/.config/quickshell/selene/`.
+> paquetes se instala ya. La shell de escritorio Selene tampoco forma parte
+> del repo: el instalador la instala como componente obligatorio ejecutando
+> su propio `install.sh`.
 
 ---
 
@@ -297,7 +303,6 @@ Este repo usa **git submodules** para manejar repos externos sin duplicar códig
 | Path | Repo | Descripción |
 |---|---|---|
 | `home/.config/nvim` | `MrUse77/Nvim-config` | Config personal de Neovim |
-| `home/.config/quickshell/selene` | `MrUse77/Selene-Shell` | Shell de escritorio Selene (Quickshell) |
 | `home/.config/hypr/plugins/split-monitor-workspaces` | `zjeffer/split-monitor-workspaces` | Workspaces por monitor (hyprpm) |
 | `home/.zsh_plugins/fzf-tab` | `Aloxaf/fzf-tab` | Completado con fzf |
 | `home/.zsh_plugins/zsh-autosuggestions` | `zsh-users/zsh-autosuggestions` | Sugerencias inline |

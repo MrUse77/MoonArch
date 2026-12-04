@@ -61,7 +61,6 @@ jobs:
               - 'test.sh'
               - 'Temas/**'
               - 'hyde_theme_palettes.txt'
-              - 'tests/moonarch-payload-prune_test.sh'
               - 'tests/moonarch-theme-palette_test.sh'
               - 'tests/moonarch-theme-selector_test.sh'
               - 'tests/moonarch-zshrc-local_test.sh'
