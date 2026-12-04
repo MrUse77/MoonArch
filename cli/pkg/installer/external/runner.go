@@ -2,7 +2,9 @@
 package external
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
@@ -40,21 +42,52 @@ func (r *Runner) WithStdio(stdin io.Reader, stdout, stderr io.Writer) *Runner {
 	return r
 }
 
-func (r *Runner) Run(ctx context.Context, action plan.ExternalAction) error {
-	command := r.command
-	if command == nil {
-		command = func(ctx context.Context, spec plan.CommandSpec, stdin io.Reader, stdout, stderr io.Writer) error {
-			cmd := exec.CommandContext(ctx, spec.Name, spec.Args...)
-			cmd.Dir = spec.Dir
-			cmd.Env = mergedEnvironment(spec.Env)
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
-			return cmd.Run()
-		}
+// execCommandFunc is the default process boundary: no shell is ever
+// constructed.
+func execCommandFunc(ctx context.Context, spec plan.CommandSpec, stdin io.Reader, stdout, stderr io.Writer) error {
+	cmd := exec.CommandContext(ctx, spec.Name, spec.Args...)
+	cmd.Dir = spec.Dir
+	cmd.Env = mergedEnvironment(spec.Env)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
+	return cmd.Run()
+}
+
+func (r *Runner) commandFunc() CommandFunc {
+	if r.command != nil {
+		return r.command
 	}
+	return execCommandFunc
+}
+
+func (r *Runner) Run(ctx context.Context, action plan.ExternalAction) error {
+	command := r.commandFunc()
 	if err := command(ctx, action.Command, r.stdin, r.stdout, r.stderr); err != nil {
 		return &report.ExternalActionError{Action: action, Cause: err}
 	}
 	return nil
+}
+
+// Capture runs the command and returns its stdout and stderr captured to
+// memory instead of forwarding the runner's configured streams. The command
+// runs with no stdin, so interactive prompts cannot consume the caller's
+// input. The returned error is the command's cause (for example
+// *exec.ExitError), not the wrapped ExternalActionError. Capture swaps the
+// runner's stream configuration for the duration of the call, so a runner
+// must not be used concurrently while Capture is in flight.
+func (r *Runner) Capture(ctx context.Context, spec plan.CommandSpec) (stdout, stderr []byte, err error) {
+	outBuf := &bytes.Buffer{}
+	errBuf := &bytes.Buffer{}
+	savedStdin, savedStdout, savedStderr := r.stdin, r.stdout, r.stderr
+	r.stdin, r.stdout, r.stderr = nil, io.Writer(outBuf), io.Writer(errBuf)
+	defer func() { r.stdin, r.stdout, r.stderr = savedStdin, savedStdout, savedStderr }()
+	if runErr := r.Run(ctx, plan.ExternalAction{Description: "captured command", Command: spec}); runErr != nil {
+		var actionErr *report.ExternalActionError
+		if errors.As(runErr, &actionErr) {
+			return outBuf.Bytes(), errBuf.Bytes(), actionErr.Cause
+		}
+		return outBuf.Bytes(), errBuf.Bytes(), runErr
+	}
+	return outBuf.Bytes(), errBuf.Bytes(), nil
 }
 
 func mergedEnvironment(overrides map[string]string) []string {

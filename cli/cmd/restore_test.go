@@ -107,6 +107,44 @@ func TestListBackupRuns_EmptyRoot(t *testing.T) {
 	}
 }
 
+// The installed identity of a tree carrying a machine-local bookkeeping file
+// (the ownership marker the old sidecar writer left behind, named here only
+// as fixture data) was recorded while skipping that file. The candidate
+// reader has to skip it too, or restore reports the machine's own
+// bookkeeping as a user modification it is about to overwrite.
+func TestRestoreCandidatesSkipsMachineLocalMarker(t *testing.T) {
+	const markerName = ".selene-install"
+	dest := filepath.Join(t.TempDir(), ".config", "quickshell", "selene")
+	mustWriteFile(t, filepath.Join(dest, "shell.qml"), []byte("qml-bytes"))
+	mustWriteFile(t, filepath.Join(dest, markerName), []byte("name=selene\nowner=edition\nversion=v0.1.0\n"))
+
+	installed, err := plan.ReadPreStateExcluding(dest, map[string]struct{}{markerName: {}})
+	if err != nil {
+		t.Fatalf("read installed identity: %v", err)
+	}
+	inv := &transaction.Inventory{Entries: []transaction.InventoryEntry{{
+		Target: plan.Target{
+			Destination: dest,
+			Kind:        plan.CopyTree,
+			PreState:    plan.PreState{Type: plan.StateDirectory, Mode: installed.Mode},
+			Prune:       []string{markerName},
+		},
+		InstalledDigest: installed.Digest,
+		State:           transaction.EntryMutated,
+	}}}
+
+	cands, err := restoreCandidates(inv)
+	if err != nil {
+		t.Fatalf("restoreCandidates() error = %v", err)
+	}
+	if len(cands) != 1 {
+		t.Fatalf("len(cands) = %d, want 1", len(cands))
+	}
+	if cands[0].Modified {
+		t.Errorf("marker-carrying tree reported as user-modified")
+	}
+}
+
 func TestRestoreCandidates(t *testing.T) {
 	home := t.TempDir()
 	unchanged := filepath.Join(home, "unchanged.conf")

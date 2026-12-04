@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/MrUse77/dots-cli/pkg/installer"
 	"github.com/MrUse77/dots-cli/pkg/installer/report"
 )
 
@@ -44,6 +45,35 @@ func printTwoPhaseExecutionReport(w io.Writer, r *report.TwoPhaseExecutionReport
 		fmt.Fprintln(w)
 		fmt.Fprintln(w, "Package effects and the repository clone (if acquired) remain in place.")
 		fmt.Fprintln(w, "Only managed targets are subject to automatic rollback.")
+	}
+}
+
+// printSeleneOutcome renders the mandatory shell component line adjacent to
+// the phase report of an installation run, like its phase neighbours: the
+// installed shell version, or that the step was skipped/failed with the
+// reason, plus the read-only ownership-marker observations. A zero state
+// means the step was never wired and prints nothing.
+func printSeleneOutcome(w io.Writer, outcome installer.SeleneOutcome) {
+	if outcome.State == "" {
+		return
+	}
+	fmt.Fprintf(w, "Shell component (Selene): %s\n", outcome.State)
+	switch outcome.State {
+	case installer.SeleneSkipped, installer.SeleneFailed:
+		if outcome.Note != "" {
+			fmt.Fprintf(w, "  Reason: %s\n", outcome.Note)
+		}
+	case installer.SeleneInstalled:
+		if outcome.Destination != "" {
+			fmt.Fprintf(w, "  Destination: %s\n", outcome.Destination)
+		}
+		fmt.Fprintf(w, "  Version: %s\n", outcome.Version)
+		switch {
+		case outcome.MarkerPresent && outcome.MarkerVersion != "":
+			fmt.Fprintf(w, "  Ownership marker declares version %s\n", outcome.MarkerVersion)
+		case outcome.MarkerNote != "":
+			fmt.Fprintf(w, "  %s\n", outcome.MarkerNote)
+		}
 	}
 }
 

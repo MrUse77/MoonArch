@@ -100,7 +100,15 @@ type restoreCandidate struct {
 // were actually mutated. Already restored and ownership-ambiguous entries are
 // excluded because their retained artifacts require manual inspection.
 func restoreCandidates(inv *transaction.Inventory) ([]restoreCandidate, error) {
-	reader := plan.DefaultStateReader()
+	targets := make([]plan.Target, 0, len(inv.Entries))
+	for _, entry := range inv.Entries {
+		targets = append(targets, entry.Target)
+	}
+	// The recorded identity was computed while skipping the target's pruned
+	// entries, so the comparison has to skip exactly the same set. User-owned
+	// content is pruned too, which is consistent: it is never drift. Restoring
+	// over user-owned bytes is a separate, older hole of restore.
+	reader := plan.PruneStateReader(plan.DefaultStateReader(), plan.PrunePathsByDestination(targets))
 	var cands []restoreCandidate
 	for _, entry := range inv.Entries {
 		if entry.State != transaction.EntryMutated {

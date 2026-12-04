@@ -11,6 +11,15 @@ import (
 	"github.com/MrUse77/dots-cli/pkg/release"
 )
 
+func decodeStatusJSON(t *testing.T, out *bytes.Buffer) map[string]any {
+	t.Helper()
+	var got map[string]any
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("decode status JSON %q: %v", out.String(), err)
+	}
+	return got
+}
+
 func TestConfigStatus_ReportsLegacyUnknownWithoutPreviousIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -51,6 +60,9 @@ func TestConfigStatus_ReportsVerifiedRetentionAndOrphansAsJSON(t *testing.T) {
 			t.Fatalf("create artifact %s: %v", digest, err)
 		}
 	}
+	// The retained artifact carries no manifest.json: a diagnostic command
+	// must degrade gracefully, reporting the identities and retention counts
+	// regardless of the missing retained metadata.
 	operations := newConfigRuntime(configRuntimeDependencies{
 		paths:   configPaths{lock: "/state/lock", state: "/state/state.json", artifacts: artifacts},
 		lock:    &stubConfigLock{},
@@ -64,10 +76,7 @@ func TestConfigStatus_ReportsVerifiedRetentionAndOrphansAsJSON(t *testing.T) {
 	if err := operations.Status(t.Context(), &out, configStatusRequest{JSON: true}); err != nil {
 		t.Fatalf("status JSON: %v", err)
 	}
-	var got map[string]any
-	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
-		t.Fatalf("decode status JSON %q: %v", out.String(), err)
-	}
+	got := decodeStatusJSON(t, &out)
 	if got["current"] != current.Tag || got["current_digest"] != current.Digest || got["previous"] != previous.Tag || got["previous_digest"] != previous.Digest {
 		t.Fatalf("status identities = %#v", got)
 	}

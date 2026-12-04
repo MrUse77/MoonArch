@@ -137,6 +137,37 @@ type PackageReviewRunner func(
 // requiring input.
 type ConfigurationDisplay func(output io.Writer, p plan.InstallationPlan) error
 
+// phaseShell is the install-report phase of the mandatory Selene shell
+// component. The shell tree is no longer part of the configs payload, so this
+// phase lives outside the plan-driven phases in the report package.
+const phaseShell report.InstallPhase = "shell"
+
+// SeleneComponent installs the Selene shell as a mandatory component: a
+// machine without a shell is not a finished install. It runs after the
+// configuration phase so the tree it may replace is no longer managed by this
+// edition.
+type SeleneComponent interface {
+	Install(ctx context.Context) (installer.SeleneOutcome, error)
+}
+
+// runSeleneStep runs the mandatory shell component and maps any failure to
+// the failed outcome carrying their diagnostic verbatim. A nil component is
+// treated as not wired (test harnesses leave it out); production wiring
+// always supplies one.
+func runSeleneStep(ctx context.Context, deps installDependencies) (installer.SeleneOutcome, error) {
+	if deps.selene == nil {
+		return installer.SeleneOutcome{}, nil
+	}
+	outcome, err := deps.selene.Install(ctx)
+	if err != nil {
+		return installer.SeleneOutcome{
+			State: installer.SeleneFailed,
+			Note:  err.Error(),
+		}, err
+	}
+	return outcome, nil
+}
+
 // TwoPhaseReportPrinter renders the aggregate two-phase report.
 type TwoPhaseReportPrinter func(io.Writer, *report.TwoPhaseExecutionReport)
 
@@ -165,6 +196,7 @@ type installDependencies struct {
 	programRunner     ui.ProgramRunner
 	runner            external.CommandRunner
 	printReport       TwoPhaseReportPrinter
+	selene            SeleneComponent
 }
 
 // defaultInstallDependencies wires the production command behavior.
@@ -210,6 +242,7 @@ func defaultInstallDependencies(cmd *cobra.Command) installDependencies {
 		programRunner:     nil,
 		runner:            external.NewRunner(nil).WithStdio(input, out, errOut),
 		printReport:       printTwoPhaseExecutionReport,
+		selene:            installer.NewSeleneInstaller(external.NewRunner(nil)),
 	}
 }
 
@@ -276,7 +309,14 @@ func runExistingCloneInstall(cmd *cobra.Command, deps installDependencies, repoR
 	if rpt != nil {
 		printExecutionReport(deps.out, rpt)
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	// The shell component is mandatory and runs only after the configuration
+	// phase: the tree it may replace is no longer managed at this point.
+	seleneOutcome, seleneErr := runSeleneStep(cmd.Context(), deps)
+	printSeleneOutcome(deps.out, seleneOutcome)
+	return seleneErr
 }
 
 // runMissingCloneInstall coordinates the two-phase route. Menu choices are made
@@ -448,10 +488,29 @@ func runMissingCloneInstall(cmd *cobra.Command, deps installDependencies, vendor
 		}
 	}
 
+	// The shell component is mandatory and runs only when the configuration
+	// phase completed: the tree it may replace is no longer managed at this
+	// point. A failure fails the install; a skipped step is reported with the
+	// reason.
+	var seleneOutcome installer.SeleneOutcome
+	if err == nil && cfgReport != nil {
+		seleneOutcome, err = runSeleneStep(cmd.Context(), deps)
+		if err != nil {
+			aggregate.Outcome = report.OutcomeIncomplete
+			aggregate.PrimaryFailedPhase = phaseShell
+		}
+	} else {
+		seleneOutcome = installer.SeleneOutcome{
+			State: installer.SeleneSkipped,
+			Note:  "la fase de configuración no se completó; el paso de la shell no se ejecutó",
+		}
+	}
+
 	if aggregate.Outcome == "" {
 		aggregate.Outcome = report.OutcomeCompleted
 	}
 	deps.printReport(deps.out, aggregate)
+	printSeleneOutcome(deps.out, seleneOutcome)
 	return err
 }
 

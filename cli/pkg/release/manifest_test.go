@@ -41,6 +41,30 @@ func TestParseManifest(t *testing.T) {
 			},
 		},
 		{
+			// A manifest that still declares the historical top-level components
+			// field parses fine: an unknown top-level field is ignored
+			// wholesale, so older artifacts keep being admitted. The
+			// declaration is no longer part of the schema and is not acted on.
+			name: "historical components field is ignored wholesale",
+			data: `{"schema_version": "1", "components": [{"name": "selene", "path": "home/.config/quickshell/selene"}], "catalog": [{"path": "a", "digest": "d1"}]}`,
+			want: Manifest{
+				SchemaVersion: "1",
+				Catalog:       []CatalogEntry{{Path: "a", Digest: "d1"}},
+			},
+		},
+		{
+			// A manifest produced by an older edition, without the components
+			// field, must keep parsing on a newer CLI, and a newer manifest
+			// with an empty dependency_decls keeps parsing too.
+			name: "dependency decls without components field stay valid",
+			data: `{"schema_version": "1", "dependency_decls": [], "catalog": [{"path": "a", "digest": "d1"}]}`,
+			want: Manifest{
+				SchemaVersion:   "1",
+				DependencyDecls: []DependencyDecl{},
+				Catalog:         []CatalogEntry{{Path: "a", Digest: "d1"}},
+			},
+		},
+		{
 			name: "explicit empty catalog is valid",
 			data: `{"schema_version": "1", "catalog": []}`,
 			want: Manifest{SchemaVersion: "1", Catalog: []CatalogEntry{}},
@@ -77,6 +101,14 @@ func TestParseManifest(t *testing.T) {
 			for i := range tt.want.Binaries {
 				if got.Binaries[i] != tt.want.Binaries[i] {
 					t.Fatalf("Binaries[%d] = %q, want %q", i, got.Binaries[i], tt.want.Binaries[i])
+				}
+			}
+			if len(got.DependencyDecls) != len(tt.want.DependencyDecls) {
+				t.Fatalf("DependencyDecls len = %d, want %d", len(got.DependencyDecls), len(tt.want.DependencyDecls))
+			}
+			for i := range tt.want.DependencyDecls {
+				if got.DependencyDecls[i] != tt.want.DependencyDecls[i] {
+					t.Fatalf("DependencyDecls[%d] = %+v, want %+v", i, got.DependencyDecls[i], tt.want.DependencyDecls[i])
 				}
 			}
 			if len(got.Catalog) != len(tt.want.Catalog) {

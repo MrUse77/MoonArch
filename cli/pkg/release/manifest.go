@@ -30,6 +30,11 @@ type DependencyDecl struct {
 // It carries the CLI compatibility range, the declared executable binaries,
 // the declared external dependencies, and the complete managed-target catalog
 // with per-entry digests.
+//
+// The historical top-level `components` field is no longer part of the
+// schema: the shell tree is not a managed component of the edition. An
+// artifact that still declares it parses fine — an unknown top-level field
+// is ignored wholesale — and the declaration is simply not acted on.
 type Manifest struct {
 	SchemaVersion   string           `json:"schema_version"`
 	CLICompatRange  string           `json:"cli_compat_range"`

@@ -39,7 +39,7 @@ jobs:
           for target in "linux amd64" "linux arm64"; do
             set -- $target
             GOOS="$1" GOARCH="$2" go build -trimpath \
-              -ldflags "-X github.com/MrUse77/dots-cli/cmd.Version=${GITHUB_REF_NAME}" \
+              -ldflags "-X github.com/MrUse77/dots-cli/cmd.Version=${GITHUB_REF_NAME} -X github.com/MrUse77/dots-cli/cmd.BuildCommit=${GITHUB_SHA}" \
               -o "dist/moonarch-cli-$1-$2" .
           done
 
@@ -135,13 +135,15 @@ jobs:
         run: |
           payload="$RUNNER_TEMP/config-payload"
           mkdir -p "$payload" dist
+          # The shell (Selene) is NOT part of the payload: the installer
+          # installs it as a mandatory component by running Selene's own
+          # install.sh, so nothing shell-related ships in the archive.
           cp -a home assets "$payload/"
-          # Prune the Selene submodule scaffolding BEFORE the manifest catalog
-          # is built (below): the CLI's manifestDeclaresRoot rejects any source
-          # absent from the catalog, so pruning later would break admission.
-          # The .git sweep lives inside the script.
-          bash scripts/prune-payload.sh "$payload"
           rm -f "$payload/home/.local/share/moonarch/themes/current"
+          # The surviving submodules (nvim, the hypr plugin, the zsh plugins)
+          # bring their own Git worktree metadata; strip it before the catalog
+          # walk so it never enters the artifact or the user's config tree.
+          bash scripts/strip-vcs-metadata.sh "$payload"
           PAYLOAD="$payload" python3 - <<'PY'
           import hashlib, json, os, stat
           from pathlib import Path

@@ -16,12 +16,18 @@ const (
 	themeReplaceFlag   = "theme-replace"
 	offlineFlag        = "offline"
 	jsonFlag           = "json"
+	keepFlag           = "keep"
 )
 
 type configApplyRequest struct {
 	Tag            string
 	AuthorizeDrift string
 	ThemeReplace   string
+	// KeepPaths are the user-declared kept exceptions of this apply, one
+	// managed destination per entry, repeatable. They are per-apply: a later
+	// apply without --keep sees the same drift again and needs the evidence
+	// token as before.
+	KeepPaths []string
 }
 
 type configRollbackRequest struct {
@@ -52,6 +58,7 @@ func newConfigCommand(newOperations configOperationsFactory) *cobra.Command {
 		newConfigApplyCommand(newOperations),
 		newConfigRollbackCommand(newOperations),
 		newConfigStatusCommand(newOperations),
+		newConfigListCommand(newOperations),
 	)
 	return command
 }
@@ -78,15 +85,21 @@ func newConfigApplyCommand(newOperations configOperationsFactory) *cobra.Command
 			if err != nil {
 				return err
 			}
+			keepPaths, err := cmd.Flags().GetStringArray(keepFlag)
+			if err != nil {
+				return err
+			}
 			return operations.Apply(cmd.Context(), cmd.OutOrStdout(), configApplyRequest{
 				Tag:            identity.Tag,
 				AuthorizeDrift: authorizeDrift,
 				ThemeReplace:   themeReplace,
+				KeepPaths:      keepPaths,
 			})
 		},
 	}
 	command.Flags().String(authorizeDriftFlag, "", "Authorize the exact drift evidence token printed by a prior preflight")
 	command.Flags().String(themeReplaceFlag, "", "Replace an unavailable or invalid current theme with this desired bundle")
+	command.Flags().StringArray(keepFlag, nil, "Keep this managed destination as a declared exception of this apply (repeatable; per-apply, not sticky)")
 	return command
 }
 
@@ -179,6 +192,7 @@ func defaultConfigOperations(*cobra.Command) configOperations {
 		cache:           cache,
 		dependencyProbe: release.NewOSDependencyProbe(),
 		cliVersion:      Version,
+		cliCommit:       BuildCommit,
 	})
 }
 

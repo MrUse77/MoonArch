@@ -237,18 +237,12 @@ func TestUserOwnedTreeManifestExcludesUserOwnedPaths(t *testing.T) {
 			t.Errorf("tree manifest of %q still manages user-owned settings.toml", filepath.Join(home, ".config", "moonarch"))
 		}
 	}
-	shellRels := treeManifestRels(t, configPlan, "/.config/quickshell")
-	for _, rel := range shellRels {
-		if rel == "selene/shell.json" {
-			t.Errorf("tree manifest of %q still manages user-owned shell.json", filepath.Join(home, ".config", "quickshell"))
-		}
-	}
 	if !strings.Contains(strings.Join(settingsRels, ","), "settings.toml") && len(settingsRels) != 0 {
 		t.Logf("moonarch tree manifest rels: %v", settingsRels)
 	}
-	if !strings.Contains(strings.Join(shellRels, ","), "selene/shell.json") && len(shellRels) != 0 {
-		t.Logf("quickshell tree manifest rels: %v", shellRels)
-	}
+	// La mitad quickshell de este test se fue con la conducta que afirmaba:
+	// el árbol de la shell ya no es un target del plan en absoluto
+	// (config_split_test.go), así que ya no hay tree manifest que podar.
 }
 
 // (b) A pre-existing user-owned settings.toml must survive config apply, even
@@ -356,10 +350,6 @@ func TestUserOwnedFreshMachineDoesNotSeedUserOwnedFiles(t *testing.T) {
 	if err != nil || string(zsh) != "release-a" {
 		t.Fatalf("fresh .zshrc = %q, err = %v, want installed tree", string(zsh), err)
 	}
-	qml, err := os.ReadFile(filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml"))
-	if err != nil || string(qml) != "qml-a" {
-		t.Fatalf("fresh shell.qml = %q, err = %v, want installed tree", string(qml), err)
-	}
 
 	out.Reset()
 	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0"}); err != nil {
@@ -373,10 +363,6 @@ func TestUserOwnedFreshMachineDoesNotSeedUserOwnedFiles(t *testing.T) {
 	zsh, err = os.ReadFile(filepath.Join(paths.home, ".zshrc"))
 	if err != nil || string(zsh) != "release-b" {
 		t.Fatalf("updated .zshrc = %q, err = %v, want release-b", string(zsh), err)
-	}
-	qml, err = os.ReadFile(filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml"))
-	if err != nil || string(qml) != "qml-b" {
-		t.Fatalf("updated shell.qml = %q, err = %v, want qml-b", string(qml), err)
 	}
 }
 
@@ -456,6 +442,11 @@ func TestUserOwnedShellJSONBehavesLikeSettings(t *testing.T) {
 		t.Fatalf("apply v1: %v\noutput: %s", err, out.String())
 	}
 	shellPath := filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.json")
+	// El árbol ya no es un target: una máquina existente lo trae de Selene,
+	// así que el fixture lo siembra en vez de esperar que apply lo cree.
+	if err := os.MkdirAll(filepath.Dir(shellPath), 0o755); err != nil {
+		t.Fatalf("seed shell tree: %v", err)
+	}
 	if err := os.WriteFile(shellPath, []byte(userShell), 0o644); err != nil {
 		t.Fatalf("edit user-owned shell.json: %v", err)
 	}
@@ -494,6 +485,11 @@ func TestUserOwnedRollbackPreservesEdits(t *testing.T) {
 	}
 	settingsPath := filepath.Join(paths.home, ".config", "moonarch", "settings.toml")
 	shellPath := filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.json")
+	// El árbol ya no es un target: una máquina existente lo trae de Selene,
+	// así que el fixture lo siembra en vez de esperar que apply lo cree.
+	if err := os.MkdirAll(filepath.Dir(shellPath), 0o755); err != nil {
+		t.Fatalf("seed shell tree: %v", err)
+	}
 	if err := os.WriteFile(settingsPath, []byte(userSettings), 0o644); err != nil {
 		t.Fatalf("edit user-owned settings: %v", err)
 	}
@@ -740,7 +736,7 @@ func TestUserOwnedLegacyBaselineWithArtifact(t *testing.T) {
 		{tag: "config-v1.0.0", zsh: "release-a", settings: "settings-v1\n", shell: "shell-v1\n", qml: "qml-a", theme: "theme-a"},
 		{tag: "config-v2.0.0", zsh: "release-b", settings: "settings-v2\n", shell: "shell-v2\n", qml: "qml-b", theme: "theme-b"},
 	}
-	setup := func(t *testing.T, tamperQML bool) (configOperations, configPaths, map[string]release.Identity, string) {
+	setup := func(t *testing.T, tamperManaged bool) (configOperations, configPaths, map[string]release.Identity, string) {
 		t.Helper()
 		operations, paths, identities := newConfigOperationsForUserOwned(t, fixtures)
 		var out bytes.Buffer
@@ -758,14 +754,13 @@ func TestUserOwnedLegacyBaselineWithArtifact(t *testing.T) {
 		// El inventario queda grabado como pre-exención; el artefacto retenido
 		// de la corrida sigue presente, así que la recomputación es posible.
 		rewriteInventoryAsPreExemption(t, paths, state.LastCompletedRunID,
-			filepath.Join(paths.home, ".config", "moonarch"),
-			filepath.Join(paths.home, ".config", "quickshell"))
-		if tamperQML {
-			// Drift genuino: un archivo gestionado del tree cambia por fuera de
-			// la edición user-owned.
-			path := filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml")
-			if err := os.WriteFile(path, []byte("user-tampered-qml"), 0o644); err != nil {
-				t.Fatalf("modify managed shell.qml: %v", err)
+			filepath.Join(paths.home, ".config", "moonarch"))
+		if tamperManaged {
+			// Drift genuino: un archivo gestionado de otro árbol del fixture
+			// cambia por fuera de la edición user-owned.
+			path := filepath.Join(paths.home, ".local", "share", "moonarch", "themes", "tokyo-night", "theme.conf")
+			if err := os.WriteFile(path, []byte("user-tampered-theme"), 0o644); err != nil {
+				t.Fatalf("modify managed theme.conf: %v", err)
 			}
 		}
 		return operations, paths, identities, settingsPath
@@ -798,7 +793,7 @@ func TestUserOwnedLegacyBaselineWithArtifact(t *testing.T) {
 		if !errors.Is(err, errDriftAuthorizationRequired) {
 			t.Fatalf("apply v2 error = %v, want drift authorization required for the managed change\noutput: %s", err, out.String())
 		}
-		if !strings.Contains(out.String(), ".config/quickshell") || !strings.Contains(out.String(), "[replacement]") {
+		if !strings.Contains(out.String(), ".local/share/moonarch/themes") || !strings.Contains(out.String(), "[replacement]") {
 			t.Fatalf("drift evidence does not report the managed replacement:\n%s", out.String())
 		}
 		if strings.Contains(out.String(), "[creation-pre]") {
@@ -809,12 +804,12 @@ func TestUserOwnedLegacyBaselineWithArtifact(t *testing.T) {
 		if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0", AuthorizeDrift: token}); err != nil {
 			t.Fatalf("authorized apply v2: %v\noutput: %s", err, out.String())
 		}
-		qml, err := os.ReadFile(filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml"))
+		theme, err := os.ReadFile(filepath.Join(paths.home, ".local", "share", "moonarch", "themes", "tokyo-night", "theme.conf"))
 		if err != nil {
-			t.Fatalf("read shell.qml after authorized apply: %v", err)
+			t.Fatalf("read theme.conf after authorized apply: %v", err)
 		}
-		if string(qml) != "qml-b" {
-			t.Fatalf("managed shell.qml = %q, want updated artifact bytes %q", string(qml), "qml-b")
+		if string(theme) != "theme-b" {
+			t.Fatalf("managed theme.conf = %q, want updated artifact bytes %q", string(theme), "theme-b")
 		}
 		if got := readUserOwnedFile(t, settingsPath); got != userSettings {
 			t.Fatalf("user-owned settings.toml changed: got %q, want %q", got, userSettings)
@@ -828,9 +823,10 @@ func TestUserOwnedLegacyBaselineWithArtifact(t *testing.T) {
 
 // newCacheMissFixture prepara la máquina legacy con el cache de artefactos
 // limpio: inventario reescrito como lo grabó el código pre-exención, artefacto
-// retenido de la corrida registrada borrado, y el archivo gestionado shell.qml
-// manipulado si tamperQML. Devuelve la ruta de settings.toml editada.
-func newCacheMissFixture(t *testing.T, editSettings, tamperQML bool) (configOperations, configPaths, map[string]release.Identity, string) {
+// retenido de la corrida registrada borrado, y un archivo gestionado de otro
+// árbol del fixture manipulado si tamperManaged. Devuelve la ruta de
+// settings.toml editada.
+func newCacheMissFixture(t *testing.T, editSettings, tamperManaged bool) (configOperations, configPaths, map[string]release.Identity, string) {
 	t.Helper()
 	userSettings := "gaps_in = 42\n"
 	fixtures := []userOwnedFixture{
@@ -852,17 +848,16 @@ func newCacheMissFixture(t *testing.T, editSettings, tamperQML bool) (configOper
 	// que graba es el de una máquina pre-exención con los bytes del artefacto,
 	// así que las ediciones posteriores son deltas no atribuibles.
 	rewriteInventoryAsPreExemption(t, paths, state.LastCompletedRunID,
-		filepath.Join(paths.home, ".config", "moonarch"),
-		filepath.Join(paths.home, ".config", "quickshell"))
+		filepath.Join(paths.home, ".config", "moonarch"))
 	if editSettings {
 		if err := os.WriteFile(settingsPath, []byte(userSettings), 0o644); err != nil {
 			t.Fatalf("edit user-owned settings: %v", err)
 		}
 	}
-	if tamperQML {
-		qmlPath := filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml")
-		if err := os.WriteFile(qmlPath, []byte("user-tampered-qml"), 0o644); err != nil {
-			t.Fatalf("modify managed shell.qml: %v", err)
+	if tamperManaged {
+		themePath := filepath.Join(paths.home, ".local", "share", "moonarch", "themes", "tokyo-night", "theme.conf")
+		if err := os.WriteFile(themePath, []byte("user-tampered-theme"), 0o644); err != nil {
+			t.Fatalf("modify managed theme.conf: %v", err)
 		}
 	}
 	if err := os.RemoveAll(filepath.Join(paths.artifacts, identities["config-v1.0.0"].Digest)); err != nil {
@@ -921,9 +916,12 @@ func TestUserOwnedLegacyBaselineWithoutArtifactAuthorizesManagedChange(t *testin
 	if !errors.Is(err, errDriftAuthorizationRequired) {
 		t.Fatalf("apply v2 error = %v, want drift authorization required\noutput: %s", err, out.String())
 	}
-	for _, want := range []string{".config/quickshell", "[unverifiable]", unverifiableTreeNote, "--authorize-drift"} {
+	// La base registrada del árbol de themes es la podada (no incluye nada
+	// user-owned), así que el delta sin artefacto retenido es atribuible:
+	// observación genérica [replacement], no [unverifiable].
+	for _, want := range []string{".local/share/moonarch/themes", "[replacement]", "--authorize-drift"} {
 		if !strings.Contains(out.String(), want) {
-			t.Fatalf("drift evidence must name the tree, the class, the note and the exit, missing %q:\n%s", want, out.String())
+			t.Fatalf("drift evidence must name the tree, the class and the exit, missing %q:\n%s", want, out.String())
 		}
 	}
 
@@ -932,12 +930,12 @@ func TestUserOwnedLegacyBaselineWithoutArtifactAuthorizesManagedChange(t *testin
 	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0", AuthorizeDrift: token}); err != nil {
 		t.Fatalf("authorized apply v2: %v\noutput: %s", err, out.String())
 	}
-	qml, err := os.ReadFile(filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml"))
+	theme, err := os.ReadFile(filepath.Join(paths.home, ".local", "share", "moonarch", "themes", "tokyo-night", "theme.conf"))
 	if err != nil {
-		t.Fatalf("read shell.qml after authorized apply: %v", err)
+		t.Fatalf("read theme.conf after authorized apply: %v", err)
 	}
-	if string(qml) != "qml-b" {
-		t.Fatalf("managed shell.qml = %q, want updated artifact bytes %q", string(qml), "qml-b")
+	if string(theme) != "theme-b" {
+		t.Fatalf("managed theme.conf = %q, want updated artifact bytes %q", string(theme), "theme-b")
 	}
 	if _, statErr := os.Stat(settingsPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("settings.toml exists after the authorized apply, want preserved absence: %v", statErr)
@@ -1022,12 +1020,12 @@ func TestUserOwnedStatusNamesPaths(t *testing.T) {
 		t.Fatalf("decode status json: %v\nraw: %s", err, out.String())
 	}
 	owned, ok := report["user_owned"].([]any)
-	if !ok || len(owned) != 2 {
-		t.Fatalf("status json user_owned = %#v, want both user-owned paths", report["user_owned"])
+	if !ok || len(owned) != 3 {
+		t.Fatalf("status json user_owned = %#v, want every user-owned path", report["user_owned"])
 	}
 	joined := fmt.Sprint(owned)
-	if !strings.Contains(joined, "settings.toml") || !strings.Contains(joined, "shell.json") {
-		t.Fatalf("status json user_owned = %#v, want settings.toml and shell.json", owned)
+	if !strings.Contains(joined, "settings.toml") || !strings.Contains(joined, "shell.json") || !strings.Contains(joined, ".zshrc.local") {
+		t.Fatalf("status json user_owned = %#v, want settings.toml, shell.json and .zshrc.local", owned)
 	}
 
 	out.Reset()
@@ -1035,7 +1033,7 @@ func TestUserOwnedStatusNamesPaths(t *testing.T) {
 		t.Fatalf("status text: %v", err)
 	}
 	text := out.String()
-	if !strings.Contains(text, "user-owned") || !strings.Contains(text, "settings.toml") || !strings.Contains(text, "shell.json") {
+	if !strings.Contains(text, "user-owned") || !strings.Contains(text, "settings.toml") || !strings.Contains(text, "shell.json") || !strings.Contains(text, ".zshrc.local") {
 		t.Fatalf("status text does not name user-owned paths:\n%s", text)
 	}
 }
