@@ -114,7 +114,44 @@ func TestReadSeleneMarker(t *testing.T) {
 		}
 	})
 
+	// The marker must be read without following symlinks: a symlink pointing
+	// at a valid owner=self file would be read as valid and preserve a self
+	// ownership the tree does not carry, when the contract says a marker that
+	// is not a regular file is corruption (and corruption authorizes nobody).
+	t.Run("a symlink to a valid self marker is corrupt, not valid", func(t *testing.T) {
+		target := filepath.Join(t.TempDir(), SeleneMarkerName)
+		if err := os.WriteFile(target, []byte("name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"), 0o644); err != nil {
+			t.Fatalf("write target marker: %v", err)
+		}
+		path := filepath.Join(t.TempDir(), SeleneMarkerName)
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatalf("symlink the marker: %v", err)
+		}
+		if _, state, err := ReadSeleneMarker(path); err != nil || state != SeleneMarkerCorrupt {
+			t.Fatalf("symlinked marker: state=%v err=%v, want corrupt err=nil", state, err)
+		}
+	})
+
+	// A broken symlink exists as a directory entry, so it is not absence:
+	// absence means nothing is declared, and a dangling entry declares
+	// something we cannot interpret — corruption, which authorizes nobody.
+	t.Run("a broken symlink is corrupt, not absent", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), SeleneMarkerName)
+		if err := os.Symlink(filepath.Join(t.TempDir(), "missing"), path); err != nil {
+			t.Fatalf("symlink the marker: %v", err)
+		}
+		if _, state, err := ReadSeleneMarker(path); err != nil || state != SeleneMarkerCorrupt {
+			t.Fatalf("broken symlink marker: state=%v err=%v, want corrupt err=nil", state, err)
+		}
+	})
+
 	t.Run("a marker that cannot be read is an error", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			// Root reads through mode 000, so the failure cannot be staged
+			// with permissions under root; the unreadable-entry cases are
+			// covered by the not-a-regular-file and symlink tests above.
+			t.Skip("root reads through chmod 000; the error path cannot be staged")
+		}
 		path := filepath.Join(t.TempDir(), "locked", SeleneMarkerName)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -181,9 +218,9 @@ func TestReadSeleneMarker(t *testing.T) {
 			{name: "tab after the value", content: valid + "owner=self\t\n"},
 			{name: "equals in the value", content: valid + "owner=self=x\n"},
 			{name: "non-ascii bytes in the value", content: valid + "owner=s\u00e9lf\n"},
-			{name: "non-ascii bytes in the key", content: valid + "own\u00e9r=self\n"},
 			{name: "owner line without equals", content: valid + "owner\n"},
-			{name: "unknown key", content: valid + "editor=vim\nowner=self\n"},
+			{name: "uppercase OWNER key", content: valid + "OWNER=self\n"},
+			{name: "owner-prefixed key", content: valid + "ownerfoo=self\n"},
 			{name: "name is not selene", content: "name=quickshell\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
 			{name: "name is absent", content: "version=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
 			{name: "duplicated name", content: "name=selene\nname=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
@@ -206,6 +243,83 @@ func TestReadSeleneMarker(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A key the contract does not declare is ignored, not corruption: Selene's
+// validator only looks at owner lines and demands name=selene, so any of the
+// two sides may extend the format without breaking the other. Only a key
+// that wants to be the owner line without being exactly owner is corrupt
+// (the hardening), and only a duplicate of a known key is corruption.
+func TestReadSeleneMarkerIgnoresUnknownKeys(t *testing.T) {
+	t.Parallel()
+	valid := "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"
+	cases := []struct {
+		name    string
+		content string
+		want    SeleneMarker
+	}{
+		{
+			name:    "a fifth key the format does not know",
+			content: valid + "updated_at=2026-01-01T00:00:00Z\n",
+			want:    SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
+		},
+		{
+			name:    "an unknown key before the owner line",
+			content: "name=selene\nversion=v0.1.0\neditor=vim\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n",
+			want:    SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
+		},
+		{
+			name:    "an owner-like key with non-ascii bytes is not the owner line",
+			content: valid + "own\u00e9r=self\n",
+			want:    SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
+		},
+		{
+			name:    "a duplicated unknown key is still ignored",
+			content: valid + "updated_at=a\nupdated_at=b\n",
+			want:    SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), SeleneMarkerName)
+			if err := os.WriteFile(path, []byte(tc.content), 0o644); err != nil {
+				t.Fatalf("write marker: %v", err)
+			}
+			got, state, err := ReadSeleneMarker(path)
+			if err != nil || state != SeleneMarkerValid {
+				t.Fatalf("state=%v err=%v, want valid err=nil", state, err)
+			}
+			if got != tc.want {
+				t.Fatalf("marker = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The five-value ownership vocabulary status and the apply/rollback refusal
+// share: old resolves to self, corrupt authorizes nobody, absence is not
+// edition until the caller decides it is.
+func TestSeleneMarkerOwnership(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		marker SeleneMarker
+		state  SeleneMarkerState
+		want   string
+	}{
+		{name: "no marker", state: SeleneMarkerAbsent, want: "absent"},
+		{name: "old marker", state: SeleneMarkerOld, want: "old"},
+		{name: "corrupt marker", state: SeleneMarkerCorrupt, want: "corrupt"},
+		{name: "valid edition", marker: SeleneMarker{Owner: SeleneOwnerEdition}, state: SeleneMarkerValid, want: "edition"},
+		{name: "valid self", marker: SeleneMarker{Owner: SeleneOwnerSelf}, state: SeleneMarkerValid, want: "self"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SeleneMarkerOwnership(tc.state, tc.marker); got != tc.want {
+				t.Fatalf("ownership = %q, want %q", got, tc.want)
+			}
+		})
+	}
 }
 
 // The marker is the four-line shape the contract fixes, in order, LF only,
