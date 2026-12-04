@@ -511,6 +511,10 @@ local mainMod = "SUPER" -- Sets "Windows" key as main modifier
 
 -- Example binds, see https://wiki.hypr.land/Configuring/Basics/Binds/ for more
 hl.bind(mainMod .. " + Return", hl.dsp.exec_cmd(terminal))
+-- Super+Shift+Return abre ghostty SIN herdr. El config principal de ghostty
+-- lo arranca como `command`, así que esta atajada usa el mismo config limpio
+-- que ya se usa para las sesiones sueltas (yazi y sudo yazi).
+hl.bind(mainMod .. " + SHIFT + Return", hl.dsp.exec_cmd("ghostty --config-file=" .. os.getenv("HOME") .. "/.config/ghostty/config-clean"))
 hl.bind(mainMod .. " + Q", hl.dsp.window.close())
 hl.bind(mainMod .. " + SHIFT + Q", hl.dsp.exit())
 hl.bind(mainMod .. " + E", hl.dsp.exec_cmd(fileManager))
