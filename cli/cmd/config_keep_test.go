@@ -472,41 +472,15 @@ func TestConfigKeep_RollbackDoesNotRestoreOrInvent(t *testing.T) {
 	}
 }
 
-// A kept tree is the user's, so apply must not write the ownership marker into
-// it: that marker would declare an edition the tree does not carry, which is
-// exactly the lie the kept exception exists to avoid.
-func TestConfigKeepDoesNotStampMarkerIntoKeptTree(t *testing.T) {
-	t.Parallel()
-
-	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{seleneComponentFixture("config-v1.0.0")})
-	selene := filepath.Join(paths.home, ".config", "quickshell", "selene")
-	// The plan manages the quickshell tree, so that is what a user keeps; the
-	// component tree lives under it, which exercises the ancestor branch.
-	quickshell := filepath.Dir(selene)
-	// The tree already exists — that is the case the exception is for: a
-	// machine whose shell the user brought themselves. Without it the marker
-	// would be skipped for absence and the test would pass for the wrong
-	// reason.
-	if err := os.MkdirAll(selene, 0o755); err != nil {
-		t.Fatalf("create pre-existing shell tree: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(selene, "shell.qml"), []byte("user-qml"), 0o644); err != nil {
-		t.Fatalf("write pre-existing shell tree: %v", err)
-	}
-
-	var out bytes.Buffer
-	err := operations.Apply(context.Background(), &out, configApplyRequest{
-		Tag:       "config-v1.0.0",
-		KeepPaths: []string{quickshell},
-	})
+// mustReadFile reads a file whose absence or change the caller wants to
+// observe across a failed operation.
+func mustReadFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("apply keeping the component tree: %v\noutput: %s", err, out.String())
+		t.Fatalf("read %q: %v", path, err)
 	}
-
-	marker := filepath.Join(selene, release.SeleneMarkerName)
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("apply stamped the ownership marker into a kept tree: %v", err)
-	}
+	return string(data)
 }
 
 // failPhaseJournal fails exactly one phase's append.
@@ -548,57 +522,6 @@ func TestConfigKeep_JournalFailureAtKeptAppendRollsBackLikeCommittedAppend(t *te
 	}
 	if state := f.readState(t); state.Current == nil || *state.Current != f.identities["config-v1.0.0"] {
 		t.Fatalf("state after failed kept append = %#v, want config-v1.0.0", state.Current)
-	}
-}
-
-// TestConfigKeepRollbackDoesNotStampMarkerIntoKeptTree proves rollback reuses
-// the kept exceptions the last completed run recorded, never stamping a kept tree.
-func TestConfigKeepRollbackDoesNotStampMarkerIntoKeptTree(t *testing.T) {
-	t.Parallel()
-
-	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{
-		seleneComponentFixture("config-v1.0.0"),
-		seleneComponentFixture("config-v2.0.0"),
-	})
-	selene := filepath.Join(paths.home, ".config", "quickshell", "selene")
-	quickshell := filepath.Dir(selene)
-	moonarchTree := filepath.Join(paths.home, ".config", "moonarch")
-	themeTree := filepath.Join(paths.home, ".local", "share", "moonarch", "themes", "tokyo-night")
-	if err := os.MkdirAll(selene, 0o755); err != nil {
-		t.Fatalf("create pre-existing shell tree: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(selene, "shell.qml"), []byte("user-qml"), 0o644); err != nil {
-		t.Fatalf("write pre-existing shell tree: %v", err)
-	}
-	// edition settings mean the sidecar writer would stamp markers unkept.
-	writeSeleneSetting(t, paths.home, release.SeleneOwnerEdition)
-
-	for _, step := range []struct {
-		tag   string
-		keeps []string
-	}{
-		{"config-v1.0.0", []string{quickshell, moonarchTree}},
-		{"config-v2.0.0", []string{quickshell, moonarchTree, filepath.Join(paths.home, ".zshrc"), themeTree}},
-	} {
-		var out bytes.Buffer
-		if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: step.tag, KeepPaths: step.keeps}); err != nil {
-			t.Fatalf("kept %s apply: %v\noutput: %s", step.tag, err, out.String())
-		}
-	}
-
-	var out bytes.Buffer
-	if err := operations.Rollback(context.Background(), &out, configRollbackRequest{Offline: true}); !errors.Is(err, errDriftAuthorizationRequired) {
-		t.Fatalf("rollback error = %v, want drift authorization required\noutput: %s", err, out.String())
-	}
-	token := extractDriftToken(t, out.String())
-	out.Reset()
-	if err := operations.Rollback(context.Background(), &out, configRollbackRequest{Offline: true, AuthorizeDrift: token}); err != nil {
-		t.Fatalf("authorized rollback: %v\noutput: %s", err, out.String())
-	}
-
-	marker := filepath.Join(selene, release.SeleneMarkerName)
-	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
-		t.Fatalf("rollback stamped the ownership marker into the tree the user kept: %v", statErr)
 	}
 }
 

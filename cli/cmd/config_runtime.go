@@ -124,49 +124,16 @@ type configPreflightResult struct {
 	Token        string
 }
 
-// configComponentDeclared is what the applied edition declared for one
-// component: the tag and commit pinned in the release manifest.
-type configComponentDeclared struct {
-	Tag    string `json:"tag"`
-	Commit string `json:"commit,omitempty"`
-}
-
-// configComponentStatus reports one declared component as two separate facts:
-// what the edition declared (declared) and what the machine's tree actually
-// contains (observed, from the tree's VERSION file). The declaration of the
-// component and the ownership of its tree are distinct facts and are reported
-// separately (spec odd/tasks/component-declaration-1.0.md, S3/S5). Divergence
-// between declared and observed is reported, never treated as an error: the
-// component's tag may legitimately run ahead of or behind the edition's pin.
-type configComponentStatus struct {
-	Name       string                   `json:"name"`
-	Path       string                   `json:"path"`
-	Declared   *configComponentDeclared `json:"declared"`
-	Present    bool                     `json:"present"`
-	Observed   string                   `json:"observed,omitempty"`
-	Ownership  string                   `json:"ownership,omitempty"`
-	Divergence string                   `json:"divergence,omitempty"`
-	Note       string                   `json:"note,omitempty"`
-
-	// presenceUnknown records that the tree's stat failed with something
-	// other than not-exist, so neither presence nor ownership was observed.
-	// It is deliberately unexported: the JSON report must not claim an
-	// ownership it could not read, and the text renderer turns it into the
-	// `ownership unknown` wording.
-	presenceUnknown bool
-}
-
 type configStatusReport struct {
-	Current        string                  `json:"current"`
-	CurrentDigest  string                  `json:"current_digest,omitempty"`
-	Previous       string                  `json:"previous,omitempty"`
-	PreviousDigest string                  `json:"previous_digest,omitempty"`
-	RetentionCount int                     `json:"retention_count"`
-	OrphanCount    int                     `json:"orphan_count"`
-	Journal        string                  `json:"journal"`
-	UserOwned      []string                `json:"user_owned"`
-	Components     []configComponentStatus `json:"components,omitempty"`
-	KeptExceptions []configKeptException   `json:"kept_exceptions,omitempty"`
+	Current        string                `json:"current"`
+	CurrentDigest  string                `json:"current_digest,omitempty"`
+	Previous       string                `json:"previous,omitempty"`
+	PreviousDigest string                `json:"previous_digest,omitempty"`
+	RetentionCount int                   `json:"retention_count"`
+	OrphanCount    int                   `json:"orphan_count"`
+	Journal        string                `json:"journal"`
+	UserOwned      []string              `json:"user_owned"`
+	KeptExceptions []configKeptException `json:"kept_exceptions,omitempty"`
 	// set when the kept exceptions degrade to none, never an error.
 	KeptExceptionsNote string `json:"kept_exceptions_note,omitempty"`
 }
@@ -384,7 +351,11 @@ func buildConfigPlan(artifactRoot, home string, manifest release.Manifest, basel
 		if destinationCoversUserOwnedPath(destination, userOwnedDestinations) {
 			// The edition never manages user-owned content out of existence:
 			// removing a tree that holds (or is) a user-owned path would
-			// delete the user's bytes.
+			// delete the user's bytes. This is also what keeps the shell tree
+			// of a pre-removal edition in place: the tree is no longer part of
+			// the edition, but shell.json under it stays user-owned by
+			// declaration, so an old baseline entry for that tree resolves to
+			// no removal target and apply leaves it exactly as it is.
 			continue
 		}
 		targets = append(targets, plan.Target{
@@ -477,7 +448,6 @@ func patchUserOwnedTreeBaseline(baseline configBaseline, inventory *transaction.
 		}
 		artifactRel := filepath.ToSlash(filepath.Join("home", rel))
 		pruned := release.PruneRelPaths(artifactRel)
-		pruned = append(pruned, release.MachineLocalTreePaths(artifactRel)...)
 		if len(pruned) == 0 {
 			continue
 		}
@@ -609,11 +579,14 @@ func discoverConfigTargets(artifactRoot, home string, manifest release.Manifest)
 			// User-owned entries inside the tree stay out of the managed
 			// content: the declaration in pkg/release names them once.
 			target.Prune = release.PruneRelPaths(rel)
-			// Machine-local sidecars are written by apply after the commit
-			// and never travel in the artifact, so they are neither managed
-			// content nor drift: the tree digest has to skip them too.
-			target.Prune = append(target.Prune, release.MachineLocalTreePaths(rel)...)
 		}
+		// The shell tree under .config/quickshell used to be a declared
+		// component whose machine-local sidecars were appended to this prune
+		// list. It is no longer part of the edition: the artifact simply does
+		// not carry it, so discovery yields no target for it and nothing here
+		// looks at it. A tree an old edition already applied stays on disk
+		// untouched — see buildConfigPlan, where the user-owned declaration
+		// keeps it out of the removal path.
 		targets = append(targets, target)
 		return nil
 	}
@@ -1035,47 +1008,6 @@ func retainedArtifactError(path string, cause error) error {
 		return fmt.Errorf("%w: retained artifact verification failed: %v", release.ErrArtifactRejected, cause)
 	}
 	return fmt.Errorf("%w: retained artifact entry %q: %v", release.ErrArtifactRejected, path, cause)
-}
-
-// refuseSelfOwnedComponentTrees reports an error for the first declared
-// component tree whose ownership marker resolves to self — a valid
-// owner=self marker or an old marker without an owner line, which resolves
-// to self because Selene's installer wrote it. The edition is an immutable
-// set: applying it over a tree Selene updates on its own would mix epochs,
-// and the state would then declare an edition the machine does not have, the
-// same take-back Selene's own install.sh refuses without --force.
-//
-// It must run before anything is mutated — before the transaction, before
-// the first journal op, before any state write — so a refusal leaves the
-// machine exactly as it was. There is no override flag in 1.0: the two
-// recoveries are handing the tree to the edition with Selene's
-// install.sh --force, or removing the marker file.
-//
-// A marker that cannot be read is a refusal, not an absence: a stat or read
-// error other than not-exist (which ReadSeleneMarker reports as absent) means
-// the ownership cannot be determined, and an unreadable marker is exactly
-// where an owner=self declaration would sit. Proceeding could overwrite a
-// tree Selene owns — the one thing this gate exists to prevent — so the error
-// names the marker and gives the recoveries the unreadable case has: fix the
-// permissions that make it unreadable, or remove the marker file.
-func refuseSelfOwnedComponentTrees(home string, manifest release.Manifest) error {
-	for _, decl := range manifest.Components {
-		if decl.Path == "" || len(release.MachineLocalWriteTargets(decl.Path)) == 0 {
-			continue
-		}
-		treeRel := strings.TrimPrefix(filepath.ToSlash(decl.Path), "home/")
-		tree := filepath.Join(home, filepath.FromSlash(treeRel))
-		markerPath := filepath.Join(tree, release.SeleneMarkerName)
-		marker, state, err := release.ReadSeleneMarker(markerPath)
-		if err != nil {
-			return fmt.Errorf("refusing to write over shell tree %q: its ownership marker %q cannot be read (%v), so the ownership cannot be determined; fix the permissions that make the marker unreadable, or remove the marker file %q", tree, markerPath, err, markerPath)
-		}
-		switch release.SeleneMarkerOwnership(state, marker) {
-		case release.SeleneOwnerSelf, release.SeleneOwnershipOld:
-			return fmt.Errorf("refusing to write over shell tree %q: its ownership marker resolves to owner=self, so Selene owns this tree; run Selene's install.sh --force to hand the tree to the edition, or remove the marker file %q", tree, markerPath)
-		}
-	}
-	return nil
 }
 
 // resolveKeptTargets maps the --keep values of one apply onto the plan's
@@ -1617,11 +1549,6 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 	if err != nil {
 		return err
 	}
-	// The manifest is known and nothing has been mutated yet: refuse to write
-	// over a tree the machine says Selene owns before any journal op runs.
-	if err := refuseSelfOwnedComponentTrees(r.deps.paths.home, artifact.Manifest); err != nil {
-		return err
-	}
 
 	readState := r.deps.readState
 	if readState == nil {
@@ -1749,86 +1676,8 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 			return err
 		}
 	}
-	r.writeMachineLocalSidecars(out, artifact.Manifest, kept)
 	fmt.Fprintf(out, "applied %s (%s)\n", artifact.Identity.Tag, artifact.Identity.Digest)
 	return nil
-}
-
-// keptCoversPath reports whether a kept destination is the path itself or one
-// of its ancestors: keeping a tree keeps everything under it.
-func keptCoversPath(kept []plan.Target, path string) bool {
-	clean := filepath.Clean(path)
-	for _, target := range kept {
-		destination := filepath.Clean(target.Destination)
-		if clean == destination || strings.HasPrefix(clean, destination+string(filepath.Separator)) {
-			return true
-		}
-	}
-	return false
-}
-
-// writeMachineLocalSidecars records, per machine, what this edition seeded.
-// It runs after the transaction commits, so it never fails the command: the
-// managed content is already in place, and a marker this machine could not
-// write is a warning, not a failed apply. A missing marker reads as edition,
-// the conservative default, so the degraded state stays safe.
-func (r *configRuntime) writeMachineLocalSidecars(out io.Writer, manifest release.Manifest, kept []plan.Target) {
-	warn := func(format string, args ...any) {
-		fmt.Fprintf(out, "warning: ownership marker not written: "+format+"\n", args...)
-	}
-	settingsPath := filepath.Join(r.deps.paths.home, ".config", "moonarch", "settings.toml")
-	settings, err := release.ReadMachineSettings(settingsPath)
-	if err != nil {
-		warn("read machine settings: %v", err)
-		return
-	}
-	declaredOwner := release.SeleneSettingsOwner(settings)
-	now := r.deps.now
-	if now == nil {
-		now = time.Now
-	}
-	for _, component := range manifest.Components {
-		targets := release.MachineLocalWriteTargets(component.Path)
-		if len(targets) == 0 {
-			continue
-		}
-		relative := strings.TrimPrefix(filepath.ToSlash(component.Path), "home/")
-		root := filepath.Join(r.deps.paths.home, filepath.FromSlash(relative))
-		// A kept tree is the user's: writing the marker would make it declare
-		// an edition it does not carry, which is the same lie the kept
-		// exception exists to avoid. The tree and its ancestors count, because
-		// keeping an ancestor keeps everything under it.
-		if keptCoversPath(kept, root) {
-			continue
-		}
-		info, err := os.Stat(root)
-		if err != nil {
-			if os.IsNotExist(err) {
-				warn("component tree %q is absent", root)
-				continue
-			}
-			warn("stat component tree %q: %v", root, err)
-			continue
-		}
-		if !info.IsDir() {
-			continue
-		}
-		for _, name := range targets {
-			markerPath := filepath.Join(root, filepath.FromSlash(name))
-			existing, state, err := release.ReadSeleneMarker(markerPath)
-			if err != nil {
-				warn("read %q: %v", markerPath, err)
-				continue
-			}
-			if state == release.SeleneMarkerCorrupt {
-				fmt.Fprintf(out, "warning: ownership marker at %q could not be interpreted; the next apply rewrites it with owner=edition\n", markerPath)
-			}
-			marker := release.SeleneMarkerFor(existing, state, declaredOwner, component.Tag, now)
-			if err := release.WriteSeleneMarker(markerPath, marker); err != nil {
-				warn("write %q: %v", markerPath, err)
-			}
-		}
-	}
 }
 
 func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configRollbackRequest) error {
@@ -1890,15 +1739,6 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 	if state == nil || !validConfigIdentity(state.Current) || !validConfigIdentity(state.Previous) {
 		return release.ErrNoPreviousIdentity
 	}
-	// Kept exceptions of the last completed run guard the sidecar writer.
-	rollbackKept, keptErr := keptConfigExceptions(r.deps, state)
-	if keptErr != nil {
-		rollbackKept = nil
-	}
-	keptForSidecars := make([]plan.Target, 0, len(rollbackKept))
-	for _, kept := range rollbackKept {
-		keptForSidecars = append(keptForSidecars, plan.Target{Destination: kept.Path})
-	}
 	if r.deps.cache == nil {
 		return errors.New("config artifact cache is unavailable")
 	}
@@ -1915,12 +1755,6 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 		return fmt.Errorf("read retained manifest: %w", err)
 	}
 	if err := verifyRetainedArtifact(artifactRoot, manifest); err != nil {
-		return err
-	}
-	// The retained manifest is known and nothing has been mutated yet: the
-	// same refusal apply has, because restoring an earlier edition over a
-	// self-owned tree is the same take-back.
-	if err := refuseSelfOwnedComponentTrees(r.deps.paths.home, manifest); err != nil {
 		return err
 	}
 	checkCompatibility := r.deps.checkCompatibility
@@ -2006,132 +1840,8 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 	if err := r.deps.cache.Retain(versionIdentity(next.Current), versionIdentity(next.Previous)); err != nil {
 		return err
 	}
-	r.writeMachineLocalSidecars(out, manifest, keptForSidecars)
 	fmt.Fprintf(out, "rolled back to %s (%s) offline\n", candidate.Tag, candidate.Digest)
 	return nil
-}
-
-// declaredConfigComponents reports each component the applied edition declared
-// in its release manifest (top-level components entries carrying an
-// artifact-relative path) as two separate facts: what the edition declared
-// (tag and commit of the gitlink) and what the machine's tree actually
-// contains (the tree's VERSION file). Presence follows the tree directory,
-// not the VERSION file: not present means the tree is absent, and no version
-// is invented from a missing file. Divergence between the declared tag and
-// the observed version is reported, never returned as an error: the
-// component's tag may legitimately run ahead of or behind the edition's pin
-// (spec odd/tasks/component-declaration-1.0.md, S3), and an optional leading
-// v on either side is not a version difference.
-//
-// Each component also reports its tree's ownership, in the fixed five-value
-// vocabulary the contract uses — absent, old, corrupt, edition, self — so a
-// user can see why apply refuses to write over a tree. Old resolves to self,
-// but status reports it as old: that is the fact on disk, and it is the
-// reason a refusal may name.
-//
-// The section is best-effort: a diagnostic command must not fail on retained
-// metadata or on unreadable files, so any manifest, stat, or read failure
-// degrades into an omitted section or an explicit note while the rest of the
-// status report stands. Status never returns an error because of components.
-func declaredConfigComponents(deps configRuntimeDependencies, state *release.State) []configComponentStatus {
-	if state == nil || state.Current == nil || state.Current.Digest == "" {
-		return nil
-	}
-	readManifest := deps.readManifest
-	if readManifest == nil {
-		readManifest = readConfigManifest
-	}
-	manifest, err := readManifest(filepath.Join(deps.paths.artifacts, state.Current.Digest, release.ManifestFilename))
-	if err != nil {
-		return nil
-	}
-	var components []configComponentStatus
-	for _, decl := range manifest.Components {
-		if decl.Path == "" {
-			continue
-		}
-		// decl.Path is artifact-relative; on the machine the tree lives
-		// directly under the user's home (same mapping as the planner).
-		treeRel := strings.TrimPrefix(decl.Path, "home/")
-		if treeRel == decl.Path {
-			continue
-		}
-		treeDir := filepath.Join(deps.paths.home, filepath.FromSlash(treeRel))
-		component := configComponentStatus{
-			Name:     decl.Name,
-			Path:     decl.Path,
-			Declared: &configComponentDeclared{Tag: decl.Tag, Commit: decl.Commit},
-		}
-		// Presence follows the tree directory, not the VERSION file.
-		treeInfo, statErr := os.Stat(treeDir)
-		treePresent := statErr == nil && treeInfo.IsDir()
-		presenceUnknown := statErr != nil && !errors.Is(statErr, os.ErrNotExist)
-		switch {
-		case treePresent:
-			component.Present = true
-			if data, readErr := os.ReadFile(filepath.Join(treeDir, "VERSION")); readErr == nil {
-				component.Observed = strings.TrimSpace(string(data))
-			} else if !errors.Is(readErr, os.ErrNotExist) {
-				// Any read failure (a directory named VERSION, permission
-				// denied, a symlink loop) degrades to an absent observed
-				// version with an explicit motive, never an error.
-				component.Note = fmt.Sprintf("VERSION unreadable: %v", readErr)
-			}
-		case statErr == nil:
-			// The declared path exists but is not a tree.
-			component.Note = "component path is not a directory"
-		case errors.Is(statErr, os.ErrNotExist):
-			// Tree absent: not present, no observed, no version invented.
-		default:
-			component.Note = fmt.Sprintf("component presence unknown: stat failed: %v", statErr)
-		}
-		var ownership, note string
-		switch {
-		case treePresent:
-			ownership, note = componentTreeOwnership(treeDir, true)
-		case presenceUnknown:
-			// Presence cannot be determined, so the ownership cannot either:
-			// reporting absent would invent the one fact the apply refusal
-			// speaks in. The JSON field stays empty and the text reports
-			// unknown, never an error.
-		default:
-			// No tree (or the declared path is not one): no marker to read,
-			// so the tree's ownership is absent in the same vocabulary.
-			ownership = release.SeleneOwnershipAbsent
-		}
-		component.Ownership = ownership
-		component.presenceUnknown = presenceUnknown
-		if note != "" {
-			if component.Note == "" {
-				component.Note = note
-			} else {
-				component.Note = component.Note + "; " + note
-			}
-		}
-		if component.Observed != "" && decl.Tag != "" &&
-			strings.TrimPrefix(decl.Tag, "v") != strings.TrimPrefix(component.Observed, "v") {
-			component.Divergence = fmt.Sprintf("declared tag %s does not match observed version %s", decl.Tag, component.Observed)
-		}
-		components = append(components, component)
-	}
-	return components
-}
-
-// componentTreeOwnership reads the tree's ownership marker and maps it to the
-// five-value vocabulary. treePresent false (tree absent, or the declared path
-// is not a tree) means there is no marker to read: absent, in the same
-// vocabulary — nothing is assumed about a tree nobody declared. A marker that
-// cannot be read reports no ownership and a note, never an error.
-func componentTreeOwnership(treeDir string, treePresent bool) (ownership, note string) {
-	if !treePresent {
-		return release.SeleneOwnershipAbsent, ""
-	}
-	markerPath := filepath.Join(treeDir, release.SeleneMarkerName)
-	marker, state, err := release.ReadSeleneMarker(markerPath)
-	if err != nil {
-		return "", fmt.Sprintf("ownership marker unreadable: %v", err)
-	}
-	return release.SeleneMarkerOwnership(state, marker), ""
 }
 
 func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatusRequest) error {
@@ -2181,7 +1891,6 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 	if err != nil {
 		return err
 	}
-	components := declaredConfigComponents(r.deps, state)
 	keptExceptions, keptErr := keptConfigExceptions(r.deps, state)
 	keptNote := ""
 	if keptErr != nil {
@@ -2194,7 +1903,6 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 		OrphanCount:        orphans,
 		Journal:            journalState,
 		UserOwned:          release.UserOwnedDisplayPaths(),
-		Components:         components,
 		KeptExceptions:     keptExceptions,
 		KeptExceptionsNote: keptNote,
 	}
@@ -2230,42 +1938,6 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 	}
 	if report.KeptExceptionsNote != "" {
 		fmt.Fprintf(out, "warning: %s\n", report.KeptExceptionsNote)
-	}
-	for _, component := range report.Components {
-		declared := "undeclared"
-		if component.Declared != nil && component.Declared.Tag != "" {
-			declared = component.Declared.Tag
-			if component.Declared.Commit != "" {
-				declared += " (" + component.Declared.Commit + ")"
-			}
-		}
-		// Ownership is one more fact next to declared/present/observed: the
-		// same five-value vocabulary the refusal error speaks in, so a user
-		// can see why apply refuses before running it. When not even the
-		// presence of the tree could be determined, the ownership is unknown,
-		// and that is what the text says instead of claiming a value.
-		presented := ""
-		switch {
-		case component.presenceUnknown:
-			presented = " / ownership unknown"
-		case component.Ownership != "":
-			presented = " / ownership " + component.Ownership
-		}
-		switch {
-		case !component.Present && component.Note != "":
-			fmt.Fprintf(out, "component %s: declared %s / presence unknown (%s)%s\n",
-				component.Name, declared, component.Note, presented)
-		case !component.Present:
-			fmt.Fprintf(out, "component %s: declared %s / not present%s\n", component.Name, declared, presented)
-		case component.Note != "":
-			fmt.Fprintf(out, "component %s: declared %s / observed unavailable (%s)%s\n",
-				component.Name, declared, component.Note, presented)
-		case component.Divergence != "":
-			fmt.Fprintf(out, "component %s: declared %s / observed %s (divergence: %s)%s\n",
-				component.Name, declared, component.Observed, component.Divergence, presented)
-		default:
-			fmt.Fprintf(out, "component %s: declared %s / observed %s%s\n", component.Name, declared, component.Observed, presented)
-		}
 	}
 	return nil
 }
