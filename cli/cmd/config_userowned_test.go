@@ -29,12 +29,13 @@ const (
 )
 
 type userOwnedFixture struct {
-	tag      string
-	zsh      string
-	settings string
-	shell    string
-	qml      string
-	theme    string
+	tag        string
+	zsh        string
+	settings   string
+	shell      string
+	qml        string
+	theme      string
+	components []release.ComponentDecl
 }
 
 func buildUserOwnedArchive(t *testing.T, fixture userOwnedFixture) ([]byte, string) {
@@ -49,7 +50,7 @@ func buildUserOwnedArchive(t *testing.T, fixture userOwnedFixture) ([]byte, stri
 		{path: "home/.config/quickshell/selene/shell.qml", data: []byte(fixture.qml)},
 		{path: "home/.local/share/moonarch/themes/tokyo-night/theme.conf", data: []byte(fixture.theme)},
 	}
-	manifest := release.Manifest{SchemaVersion: release.SupportedManifestSchema, Catalog: make([]release.CatalogEntry, 0, len(entries))}
+	manifest := release.Manifest{SchemaVersion: release.SupportedManifestSchema, Catalog: make([]release.CatalogEntry, 0, len(entries)), Components: fixture.components}
 	for _, entry := range entries {
 		digest := sha256.Sum256(entry.data)
 		manifest.Catalog = append(manifest.Catalog, release.CatalogEntry{
