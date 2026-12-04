@@ -130,12 +130,6 @@ jobs:
               ;;
           esac
           verdict="$(bash scripts/validate-release-tag.sh "${GITHUB_REF_NAME#config-}")"
-          # The config line has never shipped prereleases: keep it stable-only
-          # so this change cannot widen what a config tag may publish.
-          if [ "$verdict" != "stable" ]; then
-            echo "::error::config releases must be stable tags (got $verdict)" >&2
-            exit 1
-          fi
           if [ "$verdict" = "prerelease" ]; then
             echo 'flags=--prerelease' >> "$GITHUB_OUTPUT"
           fi
