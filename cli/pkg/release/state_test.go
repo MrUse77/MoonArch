@@ -90,6 +90,55 @@ func TestState_WriteAtomic_NilIdentitiesRoundTrip(t *testing.T) {
 	}
 }
 
+// TestState_Provenance_RoundTrip proves the CLI provenance fields (version of
+// the CLI that executed the operation and the origin commit of the binary)
+// survive WriteAtomic/ReadState.
+func TestState_Provenance_RoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+
+	original := stateFixture()
+	original.CLIVersion = "v1.2.0"
+	original.CLICommit = "5f1cd71f0e2a4c0c9f3d0f1e2a4b5c6d7e8f9a0b"
+	if err := original.WriteAtomic(path); err != nil {
+		t.Fatalf("WriteAtomic: %v", err)
+	}
+
+	got, err := ReadState(path)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.CLIVersion != original.CLIVersion {
+		t.Fatalf("CLIVersion not round-tripped: got %q want %q", got.CLIVersion, original.CLIVersion)
+	}
+	if got.CLICommit != original.CLICommit {
+		t.Fatalf("CLICommit not round-tripped: got %q want %q", got.CLICommit, original.CLICommit)
+	}
+}
+
+// TestState_LegacyJSONWithoutProvenanceLoads proves backward compatibility: a
+// state.json written before the provenance fields existed must load without
+// error and leave the provenance empty, never synthesize values.
+func TestState_LegacyJSONWithoutProvenanceLoads(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	legacy := `{"current":{"tag":"config-v0.6.0","digest":"` + strings.Repeat("c", 64) + `"},"last_completed_run_id":"run-old"}` + "\n"
+	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+		t.Fatalf("write legacy state: %v", err)
+	}
+
+	got, err := ReadState(path)
+	if err != nil {
+		t.Fatalf("legacy state.json without provenance fields must load without error: %v", err)
+	}
+	if got.CLIVersion != "" || got.CLICommit != "" {
+		t.Fatalf("legacy state must leave provenance empty, got cli_version=%q cli_commit=%q", got.CLIVersion, got.CLICommit)
+	}
+	if got.Current == nil || got.Current.Tag != "config-v0.6.0" || got.LastCompletedRunID != "run-old" {
+		t.Fatalf("legacy identity not loaded: %+v", got)
+	}
+}
+
 func TestState_WriteAtomic_JSONContract(t *testing.T) {
 	// The persisted shape is part of the design contract: lowercase tag/digest
 	// keys inside identities and a snake_case run id at the top level.

@@ -39,7 +39,7 @@ jobs:
           for target in "linux amd64" "linux arm64"; do
             set -- $target
             GOOS="$1" GOARCH="$2" go build -trimpath \
-              -ldflags "-X github.com/MrUse77/dots-cli/cmd.Version=${GITHUB_REF_NAME}" \
+              -ldflags "-X github.com/MrUse77/dots-cli/cmd.Version=${GITHUB_REF_NAME} -X github.com/MrUse77/dots-cli/cmd.BuildCommit=${GITHUB_SHA}" \
               -o "dist/moonarch-cli-$1-$2" .
           done
 
