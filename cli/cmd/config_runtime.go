@@ -532,6 +532,10 @@ func discoverConfigTargets(artifactRoot, home string, manifest release.Manifest)
 			// User-owned entries inside the tree stay out of the managed
 			// content: the declaration in pkg/release names them once.
 			target.Prune = release.PruneRelPaths(rel)
+			// Machine-local sidecars are written by apply after the commit
+			// and never travel in the artifact, so they are neither managed
+			// content nor drift: the tree digest has to skip them too.
+			target.Prune = append(target.Prune, release.MachineLocalTreePaths(rel)...)
 		}
 		targets = append(targets, target)
 		return nil
@@ -1426,8 +1430,59 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 			return err
 		}
 	}
+	r.writeMachineLocalSidecars(out, artifact.Manifest)
 	fmt.Fprintf(out, "applied %s (%s)\n", artifact.Identity.Tag, artifact.Identity.Digest)
 	return nil
+}
+
+// writeMachineLocalSidecars records, per machine, what this edition seeded.
+// It runs after the transaction commits, so it never fails the command: the
+// managed content is already in place, and a marker this machine could not
+// write is a warning, not a failed apply. A missing marker reads as edition,
+// the conservative default, so the degraded state stays safe.
+func (r *configRuntime) writeMachineLocalSidecars(out io.Writer, manifest release.Manifest) {
+	warn := func(format string, args ...any) {
+		fmt.Fprintf(out, "warning: ownership marker not written: "+format+"\n", args...)
+	}
+	settingsPath := filepath.Join(r.deps.paths.home, ".config", "moonarch", "settings.toml")
+	settings, err := release.ReadMachineSettings(settingsPath)
+	if err != nil {
+		warn("read machine settings: %v", err)
+		return
+	}
+	declaredOwner := release.SeleneSettingsOwner(settings)
+	for _, component := range manifest.Components {
+		targets := release.MachineLocalWriteTargets(component.Path)
+		if len(targets) == 0 {
+			continue
+		}
+		relative := strings.TrimPrefix(filepath.ToSlash(component.Path), "home/")
+		root := filepath.Join(r.deps.paths.home, filepath.FromSlash(relative))
+		info, err := os.Stat(root)
+		if err != nil {
+			if os.IsNotExist(err) {
+				warn("component tree %q is absent", root)
+				continue
+			}
+			warn("stat component tree %q: %v", root, err)
+			continue
+		}
+		if !info.IsDir() {
+			continue
+		}
+		for _, name := range targets {
+			markerPath := filepath.Join(root, filepath.FromSlash(name))
+			existing, exists, err := release.ReadSeleneMarker(markerPath)
+			if err != nil {
+				warn("read %q: %v", markerPath, err)
+				continue
+			}
+			marker := release.SeleneMarkerFor(existing, exists, declaredOwner, component.Tag)
+			if err := release.WriteSeleneMarker(markerPath, marker); err != nil {
+				warn("write %q: %v", markerPath, err)
+			}
+		}
+	}
 }
 
 func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configRollbackRequest) error {
