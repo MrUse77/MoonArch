@@ -153,3 +153,38 @@ func TestConfigApplyWarnsWhenMarkerCannotBeWritten(t *testing.T) {
 		t.Fatalf("the marker path was replaced instead of reported: info=%v err=%v", info, err)
 	}
 }
+
+// seleneEditionFixture builds one edition whose declared shell component
+// carries its own tag, the version the marker records for this machine.
+func seleneEditionFixture(editionTag, shellTag string) userOwnedFixture {
+	fixture := seleneComponentFixture(editionTag)
+	fixture.components[0].Tag = shellTag
+	return fixture
+}
+
+// Rolling back restores the previous edition, and the marker has to follow:
+// it must record the version of the edition that is now installed, not the
+// one that was replaced, while keeping the ownership the machine already had.
+func TestConfigRollbackRefreshesMarkerVersion(t *testing.T) {
+	t.Parallel()
+
+	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{
+		seleneEditionFixture("config-v1.0.0", "v0.1.0"),
+		seleneEditionFixture("config-v2.0.0", "v0.2.0"),
+	})
+	applyFixture(t, operations, "config-v1.0.0")
+	applyFixture(t, operations, "config-v2.0.0")
+
+	var out bytes.Buffer
+	if err := operations.Rollback(context.Background(), &out, configRollbackRequest{Offline: true}); err != nil {
+		t.Fatalf("rollback: %v\noutput: %s", err, out.String())
+	}
+
+	marker := readMarker(t, seleneMarkerPath(paths.home))
+	if marker.Version != "v0.1.0" {
+		t.Fatalf("marker version = %q, want the rolled-back edition's tag v0.1.0\noutput: %s", marker.Version, out.String())
+	}
+	if marker.Owner != release.SeleneOwnerEdition {
+		t.Fatalf("marker owner = %q, want %q preserved", marker.Owner, release.SeleneOwnerEdition)
+	}
+}

@@ -100,7 +100,14 @@ type restoreCandidate struct {
 // were actually mutated. Already restored and ownership-ambiguous entries are
 // excluded because their retained artifacts require manual inspection.
 func restoreCandidates(inv *transaction.Inventory) ([]restoreCandidate, error) {
-	reader := plan.DefaultStateReader()
+	targets := make([]plan.Target, 0, len(inv.Entries))
+	for _, entry := range inv.Entries {
+		targets = append(targets, entry.Target)
+	}
+	// The recorded identity was computed while skipping the machine-local
+	// sidecars, so the comparison has to skip them too, or every tree that
+	// carries one reads as user-modified.
+	reader := plan.PruneStateReader(plan.DefaultStateReader(), plan.PrunePathsByDestination(targets))
 	var cands []restoreCandidate
 	for _, entry := range inv.Entries {
 		if entry.State != transaction.EntryMutated {
