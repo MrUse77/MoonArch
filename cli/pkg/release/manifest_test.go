@@ -41,36 +41,15 @@ func TestParseManifest(t *testing.T) {
 			},
 		},
 		{
-			name: "valid manifest with component declarations",
-			data: `{
-				"schema_version": "1",
-				"cli_compat_range": ">= v0.3.0",
-				"binaries": [],
-				"dependency_decls": [],
-				"components": [
-					{"name": "selene", "remote": "https://github.com/MrUse77/Selene-Shell.git",
-					 "tag": "v0.1.0", "commit": "20d3fd13f1f0f769c4f6f36a089f3edc8521871b",
-					 "path": "home/.config/quickshell/selene"}
-				],
-				"catalog": [
-					{"path": "home/.config/quickshell/selene/VERSION", "digest": "d1", "mode": 420, "kind": "file", "executable": false}
-				]
-			}`,
+			// A manifest that still declares the historical top-level components
+			// field parses fine: an unknown top-level field is ignored
+			// wholesale, so older artifacts keep being admitted. The
+			// declaration is no longer part of the schema and is not acted on.
+			name: "historical components field is ignored wholesale",
+			data: `{"schema_version": "1", "components": [{"name": "selene", "path": "home/.config/quickshell/selene"}], "catalog": [{"path": "a", "digest": "d1"}]}`,
 			want: Manifest{
-				SchemaVersion:   "1",
-				CLICompatRange:  ">= v0.3.0",
-				Binaries:        []string{},
-				DependencyDecls: []DependencyDecl{},
-				Components: []ComponentDecl{{
-					Name:   "selene",
-					Remote: "https://github.com/MrUse77/Selene-Shell.git",
-					Tag:    "v0.1.0",
-					Commit: "20d3fd13f1f0f769c4f6f36a089f3edc8521871b",
-					Path:   "home/.config/quickshell/selene",
-				}},
-				Catalog: []CatalogEntry{
-					{Path: "home/.config/quickshell/selene/VERSION", Digest: "d1", Mode: 420, Kind: "file", Executable: false},
-				},
+				SchemaVersion: "1",
+				Catalog:       []CatalogEntry{{Path: "a", Digest: "d1"}},
 			},
 		},
 		{
@@ -122,14 +101,6 @@ func TestParseManifest(t *testing.T) {
 			for i := range tt.want.Binaries {
 				if got.Binaries[i] != tt.want.Binaries[i] {
 					t.Fatalf("Binaries[%d] = %q, want %q", i, got.Binaries[i], tt.want.Binaries[i])
-				}
-			}
-			if len(got.Components) != len(tt.want.Components) {
-				t.Fatalf("Components len = %d, want %d", len(got.Components), len(tt.want.Components))
-			}
-			for i := range tt.want.Components {
-				if got.Components[i] != tt.want.Components[i] {
-					t.Fatalf("Components[%d] = %+v, want %+v", i, got.Components[i], tt.want.Components[i])
 				}
 			}
 			if len(got.DependencyDecls) != len(tt.want.DependencyDecls) {

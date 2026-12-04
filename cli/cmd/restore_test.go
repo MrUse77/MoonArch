@@ -9,7 +9,6 @@ import (
 
 	"github.com/MrUse77/dots-cli/pkg/installer/plan"
 	"github.com/MrUse77/dots-cli/pkg/installer/transaction"
-	"github.com/MrUse77/dots-cli/pkg/release"
 )
 
 func mustWriteFile(t *testing.T, path string, data []byte) {
@@ -108,16 +107,18 @@ func TestListBackupRuns_EmptyRoot(t *testing.T) {
 	}
 }
 
-// The installed identity of a tree carrying the machine-local ownership
-// marker was recorded while skipping the marker. The candidate reader has to
-// skip it too, or restore reports the machine's own bookkeeping as a
-// user modification it is about to overwrite.
+// The installed identity of a tree carrying a machine-local bookkeeping file
+// (the ownership marker the old sidecar writer left behind, named here only
+// as fixture data) was recorded while skipping that file. The candidate
+// reader has to skip it too, or restore reports the machine's own
+// bookkeeping as a user modification it is about to overwrite.
 func TestRestoreCandidatesSkipsMachineLocalMarker(t *testing.T) {
+	const markerName = ".selene-install"
 	dest := filepath.Join(t.TempDir(), ".config", "quickshell", "selene")
 	mustWriteFile(t, filepath.Join(dest, "shell.qml"), []byte("qml-bytes"))
-	mustWriteFile(t, filepath.Join(dest, release.SeleneMarkerName), []byte("name=selene\nowner=edition\nversion=v0.1.0\n"))
+	mustWriteFile(t, filepath.Join(dest, markerName), []byte("name=selene\nowner=edition\nversion=v0.1.0\n"))
 
-	installed, err := plan.ReadPreStateExcluding(dest, map[string]struct{}{release.SeleneMarkerName: {}})
+	installed, err := plan.ReadPreStateExcluding(dest, map[string]struct{}{markerName: {}})
 	if err != nil {
 		t.Fatalf("read installed identity: %v", err)
 	}
@@ -126,7 +127,7 @@ func TestRestoreCandidatesSkipsMachineLocalMarker(t *testing.T) {
 			Destination: dest,
 			Kind:        plan.CopyTree,
 			PreState:    plan.PreState{Type: plan.StateDirectory, Mode: installed.Mode},
-			Prune:       []string{release.SeleneMarkerName},
+			Prune:       []string{markerName},
 		},
 		InstalledDigest: installed.Digest,
 		State:           transaction.EntryMutated,
