@@ -567,6 +567,17 @@ func discoverConfigTargets(artifactRoot, home string, manifest release.Manifest)
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		// The shell tree is excluded structurally, not by declaration: an old
+		// retained manifest still claims it, and the shell is not ours to
+		// write even then (pkg/release.ShellTreeArtifactPath). The skip runs
+		// before the catalog check, so the exclusion holds regardless of what
+		// the manifest declares. Discovery is the single birthplace of plan
+		// targets, so buildConfigPlan inherits the exclusion; the baseline
+		// removal path is already exempt through the user-owned declaration.
+		tree := release.ShellTreeArtifactPath
+		if rel == tree || strings.HasPrefix(tree, rel+"/") || strings.HasPrefix(rel, tree+"/") {
+			return nil
+		}
 		if !manifestDeclaresRoot(manifest, rel) {
 			return fmt.Errorf("managed source %q is absent from the verified manifest catalog", rel)
 		}
