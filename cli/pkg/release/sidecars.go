@@ -44,6 +44,17 @@ const (
 	SeleneOwnerSelf    = "self"
 )
 
+// Ownership vocabulary values for marker states that do not carry an owner
+// of their own. The five names — absent, old, corrupt, edition, self — are
+// the fixed terminology the contract, config status and the apply/rollback
+// refusal share: old resolves to self, corrupt authorizes nobody, and
+// absence is not edition until the caller decides it is.
+const (
+	SeleneOwnershipAbsent  = "absent"
+	SeleneOwnershipOld     = "old"
+	SeleneOwnershipCorrupt = "corrupt"
+)
+
 // Marker keys, in the `clave=valor` form the contract fixes. The format has no
 // escapes on purpose: a JSON policy file would accept an escaped key that a
 // scanner matching the literal string would miss.
@@ -128,6 +139,12 @@ func MachineLocalTreePaths(artifactTreeRel string) []string {
 }
 
 // ReadSeleneMarker reads the marker at path and reports one of four states.
+// The marker is read without following symlinks: a symlinked marker is not
+// the file the contract fixes, so it corrupts the parse instead of lending
+// the ownership of whatever it points at (a symlink to a valid owner=self
+// file would otherwise be read as valid and preserve a self ownership the
+// tree does not carry). A broken symlink exists as a directory entry, so it
+// is corruption too, never absence: absence means nothing is declared.
 // A missing file is SeleneMarkerAbsent, never an error: absence is the
 // documented edition default, not a failure. A file that exists but cannot
 // be interpreted is SeleneMarkerCorrupt: corruption authorizes nobody, and
@@ -135,7 +152,7 @@ func MachineLocalTreePaths(artifactTreeRel string) []string {
 // scanner normalizes it, and the next apply rewrites the marker with LF,
 // repairing what their gates would reject.
 func ReadSeleneMarker(path string) (SeleneMarker, SeleneMarkerState, error) {
-	info, err := os.Stat(path)
+	info, err := os.Lstat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return SeleneMarker{}, SeleneMarkerAbsent, nil
@@ -171,6 +188,22 @@ func ReadSeleneMarker(path string) (SeleneMarker, SeleneMarkerState, error) {
 //   - anything else an owner line can be (empty value, spaces or a tab around
 //     the separator, other case, a prefix, a second `=`, non-ASCII bytes, a
 //     duplicate) is corruption: corruption authorizes nobody.
+//
+// A key the contract does not declare is ignored, not corruption: Selene's
+// validator only looks at the lines that contain `owner` and demands
+// `name=selene`, so a fifth key such as `updated_at=` passes through it
+// untouched. If we corrupted on unknown keys, their extending the format
+// would flip every one of our trees to edition in one step while they kept
+// reading fine. We tolerate what we do not know, so either side may extend
+// the format without breaking the other — except for the hardening below,
+// and except a duplicate of a key we do know, which stays corruption.
+//
+// Hardening in place of the unknown-key rule: a line whose key contains
+// `owner` without being exactly `owner` (compared case-insensitively) is
+// corruption. It intercepts `xowner=`, `OWNER=`, `ownerfoo=` and `owner =`
+// — a line that wants to decide ownership without being the owner line —
+// without closing the format: any other future key is ignored, as it is on
+// their side.
 func parseSeleneMarker(data []byte) (SeleneMarker, SeleneMarkerState) {
 	var (
 		values     = make(map[string]string)
@@ -190,10 +223,15 @@ func parseSeleneMarker(data []byte) (SeleneMarker, SeleneMarkerState) {
 		}
 		key, value, hasEquals := strings.Cut(line, "=")
 		if !hasEquals {
-			// A bare word cannot carry a value; if it wants to be the owner or
-			// the name line, it is a malformed one.
-			if key := strings.TrimSpace(line); strings.EqualFold(key, seleneMarkerOwnerKey) {
+			// A bare word cannot carry a value; if it wants to be the owner
+			// line, it is a malformed one, and a bare word that only resembles
+			// `owner` triggers the same hardening an `owner`-prefixed key
+			// would. Any other bare word is ignored.
+			bare := strings.TrimSpace(line)
+			if strings.EqualFold(bare, seleneMarkerOwnerKey) {
 				ownerCount++
+			} else if strings.Contains(strings.ToLower(bare), seleneMarkerOwnerKey) {
+				corrupt = true
 			}
 			continue
 		}
@@ -224,9 +262,15 @@ func parseSeleneMarker(data []byte) (SeleneMarker, SeleneMarkerState) {
 			}
 			values[trimmedKey] = trimSettingValue(strings.TrimSpace(value))
 		default:
-			// A key the contract does not declare: the file is not the agreed
-			// shape, and an unknown key authorizes nobody.
-			corrupt = true
+			// A key the contract does not declare is ignored: Selene's
+			// validator ignores unknown keys, so a format either side extends
+			// must not corrupt the other's reader. The hardening is the one
+			// exception: a key that contains `owner` without being exactly
+			// `owner` wants to decide ownership while dodging the owner
+			// format, and it corrupts the parse.
+			if strings.Contains(strings.ToLower(trimmedKey), seleneMarkerOwnerKey) {
+				corrupt = true
+			}
 		}
 	}
 	if nameCount > 1 || (nameCount == 1 && !nameExact) || ownerCount > 1 {
@@ -325,6 +369,34 @@ func SeleneMarkerFor(existing SeleneMarker, state SeleneMarkerState, declaredOwn
 // installed_at key carries.
 func seleneStamp(now func() time.Time) string {
 	return now().UTC().Truncate(time.Second).Format(time.RFC3339)
+}
+
+// SeleneMarkerOwnership maps a marker state to the ownership its tree
+// carries, in the fixed five-value vocabulary the contract, config status
+// and the apply/rollback refusal share: absent (no marker), old (name=selene
+// without an owner line, which resolves to self), corrupt (uninterpretable,
+// authorizes nobody), edition and self. A valid marker always carries one of
+// the two owner values; anything else degrades to corrupt.
+func SeleneMarkerOwnership(state SeleneMarkerState, marker SeleneMarker) string {
+	switch state {
+	case SeleneMarkerAbsent:
+		return SeleneOwnershipAbsent
+	case SeleneMarkerOld:
+		return SeleneOwnershipOld
+	case SeleneMarkerCorrupt:
+		return SeleneOwnershipCorrupt
+	case SeleneMarkerValid:
+		switch normalizeSeleneOwner(marker.Owner) {
+		case SeleneOwnerSelf:
+			return SeleneOwnerSelf
+		case SeleneOwnerEdition:
+			return SeleneOwnerEdition
+		default:
+			return SeleneOwnershipCorrupt
+		}
+	default:
+		return SeleneOwnershipCorrupt
+	}
 }
 
 // SeleneSettingsOwner returns the owner declared by a machine settings file.

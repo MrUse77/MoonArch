@@ -165,6 +165,107 @@ func TestConfigStatus_ReportsDivergentComponentWithoutFailing(t *testing.T) {
 	}
 }
 
+// config status reports each component's tree ownership as one more fact
+// next to declared/present/observed, in the fixed five-value vocabulary, and
+// never fails because of it: without this a user cannot see why apply
+// refuses to write over the tree.
+func TestConfigStatus_ReportsComponentOwnership(t *testing.T) {
+	t.Parallel()
+
+	t.Run("self", func(t *testing.T) {
+		t.Parallel()
+		operations, home := writeComponentStatusFixture(t, seleneComponentManifest)
+		tree := filepath.Join(home, ".config", "quickshell", "selene")
+		if err := os.MkdirAll(tree, 0o755); err != nil {
+			t.Fatalf("create shell tree: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(tree, "VERSION"), []byte("0.1.0\n"), 0o644); err != nil {
+			t.Fatalf("write VERSION: %v", err)
+		}
+		marker := "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"
+		if err := os.WriteFile(filepath.Join(tree, release.SeleneMarkerName), []byte(marker), 0o644); err != nil {
+			t.Fatalf("write marker: %v", err)
+		}
+
+		var out bytes.Buffer
+		if err := operations.Status(t.Context(), &out, configStatusRequest{JSON: true}); err != nil {
+			t.Fatalf("status JSON must not fail on ownership: %v", err)
+		}
+		component := statusComponent(t, decodeStatusJSON(t, &out))
+		if component["ownership"] != "self" {
+			t.Fatalf("ownership = %#v, want self", component["ownership"])
+		}
+
+		var textOut bytes.Buffer
+		if err := operations.Status(t.Context(), &textOut, configStatusRequest{}); err != nil {
+			t.Fatalf("status text must not fail on ownership: %v", err)
+		}
+		if !strings.Contains(textOut.String(), "ownership self") {
+			t.Fatalf("status text = %q, want the ownership field", textOut.String())
+		}
+	})
+
+	t.Run("old", func(t *testing.T) {
+		t.Parallel()
+		operations, home := writeComponentStatusFixture(t, seleneComponentManifest)
+		tree := filepath.Join(home, ".config", "quickshell", "selene")
+		if err := os.MkdirAll(tree, 0o755); err != nil {
+			t.Fatalf("create shell tree: %v", err)
+		}
+		marker := "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\n"
+		if err := os.WriteFile(filepath.Join(tree, release.SeleneMarkerName), []byte(marker), 0o644); err != nil {
+			t.Fatalf("write marker: %v", err)
+		}
+
+		var out bytes.Buffer
+		if err := operations.Status(t.Context(), &out, configStatusRequest{JSON: true}); err != nil {
+			t.Fatalf("status JSON: %v", err)
+		}
+		component := statusComponent(t, decodeStatusJSON(t, &out))
+		if component["ownership"] != "old" {
+			t.Fatalf("ownership = %#v, want old (it resolves to self, and status must say why apply refuses)", component["ownership"])
+		}
+		var textOut bytes.Buffer
+		if err := operations.Status(t.Context(), &textOut, configStatusRequest{}); err != nil {
+			t.Fatalf("status text: %v", err)
+		}
+		if !strings.Contains(textOut.String(), "ownership old") {
+			t.Fatalf("status text = %q, want ownership old", textOut.String())
+		}
+	})
+
+	t.Run("edition and absent", func(t *testing.T) {
+		t.Parallel()
+		operations, home := writeComponentStatusFixture(t, seleneComponentManifest)
+		tree := filepath.Join(home, ".config", "quickshell", "selene")
+		if err := os.MkdirAll(tree, 0o755); err != nil {
+			t.Fatalf("create shell tree: %v", err)
+		}
+
+		var out bytes.Buffer
+		if err := operations.Status(t.Context(), &out, configStatusRequest{JSON: true}); err != nil {
+			t.Fatalf("status JSON: %v", err)
+		}
+		component := statusComponent(t, decodeStatusJSON(t, &out))
+		if component["ownership"] != "absent" {
+			t.Fatalf("ownership = %#v, want absent for a tree without a marker", component["ownership"])
+		}
+
+		edition := "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=edition\n"
+		if err := os.WriteFile(filepath.Join(tree, release.SeleneMarkerName), []byte(edition), 0o644); err != nil {
+			t.Fatalf("write marker: %v", err)
+		}
+		out.Reset()
+		if err := operations.Status(t.Context(), &out, configStatusRequest{JSON: true}); err != nil {
+			t.Fatalf("status JSON: %v", err)
+		}
+		component = statusComponent(t, decodeStatusJSON(t, &out))
+		if component["ownership"] != "edition" {
+			t.Fatalf("ownership = %#v, want edition", component["ownership"])
+		}
+	})
+}
+
 func TestConfigStatus_ReportsComponentWithoutTreeAsNotPresent(t *testing.T) {
 	t.Parallel()
 

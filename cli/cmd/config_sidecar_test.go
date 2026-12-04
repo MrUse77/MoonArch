@@ -77,6 +77,30 @@ func readRawMarker(t *testing.T, path string) string {
 	return string(data)
 }
 
+// mustReadFile reads a file whose absence or change the caller wants to
+// observe across a refused operation.
+func mustReadFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %q: %v", path, err)
+	}
+	return string(data)
+}
+
+// assertUntouchedTree verifies that a refused apply or rollback changed
+// nothing: not the tree's bytes, not the state, not the journal. The
+// refusal is about a tree the edition would otherwise overwrite, so the
+// proof is that no write of any kind happened.
+func assertUntouchedTree(t *testing.T, before map[string]string) {
+	t.Helper()
+	for path, want := range before {
+		if got := mustReadFile(t, path); got != want {
+			t.Fatalf("%q changed during the refused operation:\nbefore: %q\nafter:  %q", path, want, got)
+		}
+	}
+}
+
 // Corruption authorizes nobody: a marker that exists but cannot be
 // interpreted forces edition, no matter what settings.toml asks for, and the
 // next apply rewrites it whole. One row per corruption form the contract
@@ -101,9 +125,9 @@ func TestConfigApplyCorruptMarkerForcesEdition(t *testing.T) {
 		{name: "tab after the value", content: valid + "owner=self\t\n"},
 		{name: "equals in the value", content: valid + "owner=self=x\n"},
 		{name: "non-ascii bytes in the value", content: valid + "owner=s\u00e9lf\n"},
-		{name: "non-ascii bytes in the key", content: valid + "own\u00e9r=self\n"},
+		{name: "uppercase OWNER key", content: valid + "OWNER=self\n"},
+		{name: "owner-prefixed key", content: valid + "ownerfoo=self\n"},
 		{name: "owner line without equals", content: valid + "owner\n"},
-		{name: "unknown key", content: valid + "editor=vim\nowner=self\n"},
 		{name: "name is not selene", content: "name=quickshell\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
 		{name: "name is absent", content: "version=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
 		{name: "duplicated name", content: "name=selene\nname=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
@@ -154,15 +178,16 @@ func TestConfigApplyCorruptMarkerForcesEdition(t *testing.T) {
 	}
 }
 
-// A marker without owner is old, not corrupt: it was written by Selene's
-// installer before owner existed, and a tree the shell installed belongs to
-// the shell. settings.toml does not override it, and the next apply completes
-// the marker with owner=self while keeping the seeded installed_at.
-func TestConfigApplyOldMarkerBecomesSelf(t *testing.T) {
+// A marker without owner is old, and old resolves to self: it was written by
+// Selene's installer before owner existed, so the tree is the shell's. Apply
+// refuses it exactly like a valid owner=self marker, before anything is
+// mutated, and settings.toml cannot override the refusal.
+func TestConfigApplyRefusesOldMarkerTree(t *testing.T) {
 	t.Parallel()
 
 	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{seleneComponentFixture("config-v1.0.0")})
 	applyFixture(t, operations, "config-v1.0.0")
+	tree := filepath.Join(paths.home, ".config", "quickshell", "selene")
 	markerPath := seleneMarkerPath(paths.home)
 	old := "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\n"
 	if err := os.WriteFile(markerPath, []byte(old), 0o644); err != nil {
@@ -170,19 +195,24 @@ func TestConfigApplyOldMarkerBecomesSelf(t *testing.T) {
 	}
 	writeSeleneSetting(t, paths.home, release.SeleneOwnerEdition)
 
-	applyFixture(t, operations, "config-v1.0.0")
+	before := map[string]string{
+		markerPath:          old,
+		tree + "/shell.qml": mustReadFile(t, tree+"/shell.qml"),
+		paths.state:         mustReadFile(t, paths.state),
+		paths.journal:       mustReadFile(t, paths.journal),
+	}
 
-	marker := readMarker(t, markerPath)
-	if marker.Owner != release.SeleneOwnerSelf {
-		t.Fatalf("old marker owner = %q, want self: the shell wrote this file, so the tree is the shell's", marker.Owner)
+	var out bytes.Buffer
+	err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v1.0.0"})
+	if err == nil {
+		t.Fatalf("apply over an old marker must refuse: the tree resolves to self\noutput: %s", out.String())
 	}
-	if marker.InstalledAt != "2025-01-02T03:04:05Z" {
-		t.Fatalf("old marker installed_at = %q, want the seeded 2025-01-02T03:04:05Z preserved", marker.InstalledAt)
+	for _, want := range []string{tree, "install.sh --force", "remove the marker file"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal error %q does not mention %q", err.Error(), want)
+		}
 	}
-	data := readRawMarker(t, markerPath)
-	if strings.Count(data, "owner=") != 1 || !strings.HasSuffix(data, "owner=self\n") {
-		t.Fatalf("old marker was not completed with a single owner=self line: %q", data)
-	}
+	assertUntouchedTree(t, before)
 }
 
 // A marker apply cannot interpret is reported once and never fails the
@@ -234,32 +264,145 @@ func TestConfigApplyWritesOwnershipMarker(t *testing.T) {
 	}
 }
 
-// The marker is machine bookkeeping, not managed content: a second apply must
-// not read it as drift, and it must keep an ownership the machine already
-// declared for itself.
-func TestConfigApplyMarkerIsNotDriftAndKeepsSelfOwnership(t *testing.T) {
+// apply and rollback refuse to write over a tree whose ownership marker says
+// Selene owns it: the edition is an immutable set, and applying it over a
+// tree Selene updates on its own would mix epochs — and then the state would
+// declare an edition the machine does not have. The refusal happens before
+// anything is mutated: no transaction, no journal op, no state write, not a
+// marker byte, and there is no override flag in 1.0.
+func TestConfigApplyRefusesSelfOwnedTree(t *testing.T) {
+	t.Parallel()
+
+	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{seleneComponentFixture("config-v1.0.0")})
+	applyFixture(t, operations, "config-v1.0.0")
+	tree := filepath.Join(paths.home, ".config", "quickshell", "selene")
+	markerPath := seleneMarkerPath(paths.home)
+	// Selene's install.sh --force handed the tree to the shell: the marker
+	// now declares owner=self, and only the marker changes.
+	selfMarker := "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"
+	if err := os.WriteFile(markerPath, []byte(selfMarker), 0o644); err != nil {
+		t.Fatalf("declare self ownership: %v", err)
+	}
+
+	before := map[string]string{
+		markerPath:          selfMarker,
+		tree + "/shell.qml": mustReadFile(t, tree+"/shell.qml"),
+		paths.state:         mustReadFile(t, paths.state),
+		paths.journal:       mustReadFile(t, paths.journal),
+	}
+
+	var out bytes.Buffer
+	err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v1.0.0"})
+	if err == nil {
+		t.Fatalf("apply over a self-owned tree must refuse\noutput: %s", out.String())
+	}
+	for _, want := range []string{tree, "install.sh --force", "remove the marker file"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal error %q does not mention %q", err.Error(), want)
+		}
+	}
+	assertUntouchedTree(t, before)
+}
+
+// Rollback refuses the same way: restoring an earlier edition over a
+// self-owned tree is the same take-back, and it must not mutate anything.
+func TestConfigRollbackRefusesSelfOwnedTree(t *testing.T) {
+	t.Parallel()
+
+	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{
+		seleneEditionFixture("config-v1.0.0", "v0.1.0"),
+		seleneEditionFixture("config-v2.0.0", "v0.2.0"),
+	})
+	applyFixture(t, operations, "config-v1.0.0")
+	applyFixture(t, operations, "config-v2.0.0")
+	tree := filepath.Join(paths.home, ".config", "quickshell", "selene")
+	markerPath := seleneMarkerPath(paths.home)
+	selfMarker := "name=selene\nversion=v0.2.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"
+	if err := os.WriteFile(markerPath, []byte(selfMarker), 0o644); err != nil {
+		t.Fatalf("declare self ownership: %v", err)
+	}
+
+	before := map[string]string{
+		markerPath:          selfMarker,
+		tree + "/shell.qml": mustReadFile(t, tree+"/shell.qml"),
+		paths.state:         mustReadFile(t, paths.state),
+		paths.journal:       mustReadFile(t, paths.journal),
+	}
+
+	var out bytes.Buffer
+	err := operations.Rollback(context.Background(), &out, configRollbackRequest{Offline: true})
+	if err == nil {
+		t.Fatalf("rollback over a self-owned tree must refuse\noutput: %s", out.String())
+	}
+	for _, want := range []string{tree, "install.sh --force", "remove the marker file"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal error %q does not mention %q", err.Error(), want)
+		}
+	}
+	assertUntouchedTree(t, before)
+}
+
+// Absent, corrupt and edition markers proceed exactly as today: the refusal
+// is only for trees whose marker resolves to self.
+func TestConfigApplyProceedsOverEditionAndAbsentMarkers(t *testing.T) {
+	t.Parallel()
+
+	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{seleneComponentFixture("config-v1.0.0")})
+	markerPath := seleneMarkerPath(paths.home)
+
+	// Absent marker on a fresh tree: the machine setting decides, and apply
+	// proceeds.
+	applyFixture(t, operations, "config-v1.0.0")
+	if got := readMarker(t, markerPath); got.Owner != release.SeleneOwnerEdition {
+		t.Fatalf("first apply wrote owner = %q, want the edition default", got.Owner)
+	}
+
+	// Edition marker already on disk: apply proceeds and the tree keeps its
+	// declared edition ownership, seeded stamp included.
+	seeded := readMarker(t, markerPath)
+	applyFixture(t, operations, "config-v1.0.0")
+	marker := readMarker(t, markerPath)
+	if marker.Owner != release.SeleneOwnerEdition || marker.InstalledAt != seeded.InstalledAt {
+		t.Fatalf("second apply disturbed the edition marker: %+v, want %+v", marker, seeded)
+	}
+
+	// Absent again: apply proceeds and writes the edition default.
+	if err := os.Remove(markerPath); err != nil {
+		t.Fatalf("remove marker: %v", err)
+	}
+	applyFixture(t, operations, "config-v1.0.0")
+	if got := readMarker(t, markerPath); got.Owner != release.SeleneOwnerEdition {
+		t.Fatalf("apply over an absent marker wrote owner = %q, want edition", got.Owner)
+	}
+}
+
+// An unknown key is not corruption: Selene's validator ignores it, so we
+// ignore it too, and either side may extend the format without breaking the
+// other. The next apply still rewrites the marker whole, dropping the key it
+// does not know.
+func TestConfigApplyIgnoresUnknownMarkerKeys(t *testing.T) {
 	t.Parallel()
 
 	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{seleneComponentFixture("config-v1.0.0")})
 	applyFixture(t, operations, "config-v1.0.0")
 	markerPath := seleneMarkerPath(paths.home)
-	if err := release.WriteSeleneMarker(markerPath, release.SeleneMarker{
-		Name:        "selene",
-		Owner:       release.SeleneOwnerSelf,
-		Version:     "v0.1.0",
-		InstalledAt: "2025-01-02T03:04:05Z",
-	}); err != nil {
-		t.Fatalf("declare self ownership: %v", err)
+	extended := "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=edition\nupdated_at=2026-01-01T00:00:00Z\n"
+	if err := os.WriteFile(markerPath, []byte(extended), 0o644); err != nil {
+		t.Fatalf("write extended marker: %v", err)
 	}
 
 	applyFixture(t, operations, "config-v1.0.0")
 
-	got := readMarker(t, markerPath)
-	if got.Owner != release.SeleneOwnerSelf {
-		t.Fatalf("apply took ownership back from the machine: owner = %q, want %q", got.Owner, release.SeleneOwnerSelf)
+	marker := readMarker(t, markerPath)
+	if marker.Owner != release.SeleneOwnerEdition {
+		t.Fatalf("owner = %q, want the marker's own edition preserved", marker.Owner)
 	}
-	if got.InstalledAt != "2025-01-02T03:04:05Z" {
-		t.Fatalf("installed_at = %q, want the seeded 2025-01-02T03:04:05Z preserved across applies", got.InstalledAt)
+	data := readRawMarker(t, markerPath)
+	if strings.Contains(data, "updated_at") || strings.Contains(data, "editor=") {
+		t.Fatalf("the rewritten marker still carries an unknown key: %q", data)
+	}
+	if strings.Count(data, "owner=") != 1 || !strings.HasSuffix(data, "owner=edition\n") {
+		t.Fatalf("the rewritten marker is not the four-line contract shape: %q", data)
 	}
 }
 
