@@ -1023,12 +1023,12 @@ func TestUserOwnedStatusNamesPaths(t *testing.T) {
 		t.Fatalf("decode status json: %v\nraw: %s", err, out.String())
 	}
 	owned, ok := report["user_owned"].([]any)
-	if !ok || len(owned) != 2 {
-		t.Fatalf("status json user_owned = %#v, want both user-owned paths", report["user_owned"])
+	if !ok || len(owned) != 3 {
+		t.Fatalf("status json user_owned = %#v, want every user-owned path", report["user_owned"])
 	}
 	joined := fmt.Sprint(owned)
-	if !strings.Contains(joined, "settings.toml") || !strings.Contains(joined, "shell.json") {
-		t.Fatalf("status json user_owned = %#v, want settings.toml and shell.json", owned)
+	if !strings.Contains(joined, "settings.toml") || !strings.Contains(joined, "shell.json") || !strings.Contains(joined, ".zshrc.local") {
+		t.Fatalf("status json user_owned = %#v, want settings.toml, shell.json and .zshrc.local", owned)
 	}
 
 	out.Reset()
@@ -1036,7 +1036,7 @@ func TestUserOwnedStatusNamesPaths(t *testing.T) {
 		t.Fatalf("status text: %v", err)
 	}
 	text := out.String()
-	if !strings.Contains(text, "user-owned") || !strings.Contains(text, "settings.toml") || !strings.Contains(text, "shell.json") {
+	if !strings.Contains(text, "user-owned") || !strings.Contains(text, "settings.toml") || !strings.Contains(text, "shell.json") || !strings.Contains(text, ".zshrc.local") {
 		t.Fatalf("status text does not name user-owned paths:\n%s", text)
 	}
 }
