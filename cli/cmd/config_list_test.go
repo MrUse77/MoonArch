@@ -168,11 +168,12 @@ func TestConfigList_NoSourcesExitsZero(t *testing.T) {
 		t.Fatalf("list --json with no local sources must not fail: %v", err)
 	}
 	got := decodeStatusJSON(t, &jsonOut)
-	if artifacts, present := got["artifacts"].([]any); present && len(artifacts) != 0 {
-		t.Fatalf("empty artifacts must decode empty, got %#v", got["artifacts"])
+	// The report promises arrays, so an absent source is `[]`, never `null`.
+	if artifacts, ok := got["artifacts"].([]any); !ok || len(artifacts) != 0 {
+		t.Fatalf("empty artifacts must be an empty array, got %#v", got["artifacts"])
 	}
-	if runs, present := got["backup_runs"].([]any); present && len(runs) != 0 {
-		t.Fatalf("empty backup runs must decode empty, got %#v", got["backup_runs"])
+	if runs, ok := got["backup_runs"].([]any); !ok || len(runs) != 0 {
+		t.Fatalf("empty backup runs must be an empty array, got %#v", got["backup_runs"])
 	}
 }
 
