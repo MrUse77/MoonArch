@@ -83,3 +83,39 @@ Hasta que Selene publique una release cuyo `install.sh` escriba el marcador
 ese estado, el propio `update.sh` de Selene **se niega a actualizarlo**. El
 instalador de MoonArch ejecuta el `install.sh` del tag más nuevo disponible;
 la brecha se cierra del lado de Selene, sin cambio en este repo.
+
+## El paso de la shell en el instalador de MoonArch
+
+El instalador (`dots-cli install`) ejecuta la shell como **paso
+obligatorio** de la instalación, **después** de la fase de configuración:
+el árbol que puede reemplazar ya no es un target gestionado de esta edición
+cuando el paso corre. Un fallo del paso falla la instalación con el
+diagnóstico de Selene.
+
+El paso hace exactamente esto (`cli/pkg/installer/selene.go`):
+
+1. **Resolución de versión**: consulta `https://api.github.com/repos/MrUse77/Selene-Shell/releases/latest`
+   vía `curl` y toma el `tag_name`. Nunca usa `git ls-remote --tags`: el
+   orden de tags no distingue una prerelease de una estable. Una respuesta
+   que declare `prerelease`, sin `tag_name`, o un fallo de la API falla el
+   paso nombrando el motivo y la URL de la API.
+2. **Instalación**: clona el tag en un checkout temporal y ejecuta el
+   `install.sh` **propio de Selene** desde ahí, sin stdin, con
+   `SELENE_PREFIX` fijado al destino resuelto
+   (`${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/selene`) y nada más:
+   las precondiciones (`quickshell` ≥ 0.3.2, `flock`) las aplica su
+   instalador y su mensaje y exit code se propagan **sin reescribir**.
+3. **Observación del marcador**: nunca se escribe ni se repara el marcador.
+   Después de que su instalador termina con éxito se lee
+   `<destino>/.selene-install`:
+   - **presente e interpretable** — se reporta la `version` que declara.
+   - **ausente** — se advierte con el significado acordado («la versión
+     instalada de la shell es anterior al marcador de dueñez; el
+     actualizador propio de Selene no la actualizará hasta que publiquen
+     una versión que lo escriba») y la instalación **termina bien**.
+   - **no interpretable** — se reporta tal cual y **no se repara**; la
+     instalación sigue.
+
+El reporte de instalación incluye la línea del componente de shell junto a
+las fases vecinas: la versión instalada, o que el paso fue saltado/fallido
+con el motivo.
