@@ -10,7 +10,11 @@
 # aviso queda registrado en moonarch.warnings. Pendiente: que
 # `moonarch config status` lo reporte (hoy el CLI no lee settings.toml).
 #
-# Este archivo es user-owned: editarlo no cuenta como drift.
+# Este archivo es user-owned: editarlo no cuenta como drift. Este es el
+# template de referencia, no un archivo que la edición instale: `config
+# apply` no lo crea ni lo vuelve a crear; si no existe, todos los valores van
+# a defaults. Para usarlo, copialo vos mismo a ~/.config/moonarch/ y
+# descomentá lo que ajustes.
 
 # Separación interna entre ventanas (px).
 # gaps_in = 10

@@ -82,7 +82,7 @@ func TestConfigRollback_UsesRetainedArtifactOfflineAndSwapsIdentities(t *testing
 			}
 			return release.Manifest{SchemaVersion: "1", Catalog: []release.CatalogEntry{}}, nil
 		},
-		loadBaseline: func(*release.State) (configBaseline, error) { return nil, nil },
+		loadBaseline: func(*release.State) (configBaseline, map[string]struct{}, error) { return nil, nil, nil },
 		buildPlan: func(root, _ string, _ release.Manifest, _ configBaseline, _ plan.StateReader) (plan.InstallationPlan, []string, error) {
 			events = append(events, "plan")
 			if root != artifactRoot {
@@ -149,7 +149,7 @@ func TestConfigRollback_AuthorizedDriftRefreshesObservedStatesInTransaction(t *t
 	}
 	reader := mapStateReader{retired: {Type: plan.StateFile, Mode: 0o644, Digest: "local-retired"}}
 
-	first, err := checkConfigPreflight(configPlan, reader, previous, "")
+	first, err := checkConfigPreflight(configPlan, reader, previous, "", nil)
 	if !errors.Is(err, errDriftAuthorizationRequired) || first.Token == "" {
 		t.Fatalf("first preflight = %#v, err = %v, want drift authorization with token", first, err)
 	}
@@ -171,7 +171,7 @@ func TestConfigRollback_AuthorizedDriftRefreshesObservedStatesInTransaction(t *t
 			}
 			return release.Manifest{SchemaVersion: "1", Catalog: []release.CatalogEntry{}}, nil
 		},
-		loadBaseline: func(*release.State) (configBaseline, error) { return nil, nil },
+		loadBaseline: func(*release.State) (configBaseline, map[string]struct{}, error) { return nil, nil, nil },
 		buildPlan: func(string, string, release.Manifest, configBaseline, plan.StateReader) (plan.InstallationPlan, []string, error) {
 			return configPlan, []string{"tokyo-night"}, nil
 		},

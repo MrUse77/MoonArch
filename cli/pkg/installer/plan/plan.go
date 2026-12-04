@@ -68,9 +68,10 @@ type Target struct {
 	ResolvedSource string
 	// Prune lists tree-relative, slash-separated entries that a CopyTree
 	// target must not manage: the tree copy skips them, the destination's own
-	// copy is preserved when present (seeded from the source when absent),
-	// and directory pre-state digests exclude them. This is how user-owned
-	// content inside a managed tree is exempted from overwrite and drift.
+	// copy is preserved when present (absent entries stay absent — the
+	// edition does not seed them), and directory pre-state digests exclude
+	// them. This is how user-owned content inside a managed tree is exempted
+	// from overwrite and drift.
 	Prune []string
 	// SourceDigest is empty only for legacy direct Target construction. Planner-built
 	// targets always set it and SourceBinding; an empty value never disables binding

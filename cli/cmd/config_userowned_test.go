@@ -326,7 +326,12 @@ func TestUserOwnedSettingsEditIsNotDrift(t *testing.T) {
 
 // (d) On a fresh target the user-owned files are seeded from the artifact, and
 // a user-owned file that is absent is seeded again by the next apply.
-func TestUserOwnedFilesSeededOnFreshTarget(t *testing.T) {
+// Máquina nueva: los dos archivos user-owned NO se crean. Es el diseño, no
+// un faltante: sin settings.toml todos los valores van a defaults del
+// compositor, y shell.json ausente es válido (la shell arranca con defaults).
+// El resto del árbol sí se instala, y un archivo gestionado del mismo árbol
+// cambia de v1 a v2 (control no vacuo del reemplazo).
+func TestUserOwnedFreshMachineDoesNotSeedUserOwnedFiles(t *testing.T) {
 	t.Parallel()
 
 	fixtures := []userOwnedFixture{
@@ -335,31 +340,78 @@ func TestUserOwnedFilesSeededOnFreshTarget(t *testing.T) {
 	}
 	operations, paths, _ := newConfigOperationsForUserOwned(t, fixtures)
 
+	settingsPath := filepath.Join(paths.home, ".config", "moonarch", "settings.toml")
+	shellPath := filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.json")
+
 	var out bytes.Buffer
 	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v1.0.0"}); err != nil {
 		t.Fatalf("apply v1: %v\noutput: %s", err, out.String())
 	}
-	settingsPath := filepath.Join(paths.home, ".config", "moonarch", "settings.toml")
-	shellPath := filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.json")
-	if got := readUserOwnedFile(t, settingsPath); got != "settings-v1\n" {
-		t.Fatalf("fresh settings.toml = %q, want seeded artifact bytes", got)
+	for _, path := range []string{settingsPath, shellPath} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("fresh machine seeded %s: %v", path, err)
+		}
 	}
-	if got := readUserOwnedFile(t, shellPath); got != "shell-v1\n" {
-		t.Fatalf("fresh shell.json = %q, want seeded artifact bytes", got)
+	zsh, err := os.ReadFile(filepath.Join(paths.home, ".zshrc"))
+	if err != nil || string(zsh) != "release-a" {
+		t.Fatalf("fresh .zshrc = %q, err = %v, want installed tree", string(zsh), err)
+	}
+	qml, err := os.ReadFile(filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml"))
+	if err != nil || string(qml) != "qml-a" {
+		t.Fatalf("fresh shell.qml = %q, err = %v, want installed tree", string(qml), err)
 	}
 
-	if err := os.Remove(settingsPath); err != nil {
-		t.Fatalf("remove user-owned settings: %v", err)
-	}
 	out.Reset()
 	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0"}); err != nil {
 		t.Fatalf("apply v2: %v\noutput: %s", err, out.String())
 	}
-	if got := readUserOwnedFile(t, settingsPath); got != "settings-v2\n" {
-		t.Fatalf("absent settings.toml was not re-seeded: got %q, want %q", got, "settings-v2\n")
+	for _, path := range []string{settingsPath, shellPath} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("apply v2 seeded %s: %v", path, err)
+		}
 	}
-	if got := readUserOwnedFile(t, shellPath); got != "shell-v1\n" {
-		t.Fatalf("present shell.json was overwritten: got %q, want preserved %q", got, "shell-v1\n")
+	zsh, err = os.ReadFile(filepath.Join(paths.home, ".zshrc"))
+	if err != nil || string(zsh) != "release-b" {
+		t.Fatalf("updated .zshrc = %q, err = %v, want release-b", string(zsh), err)
+	}
+	qml, err = os.ReadFile(filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml"))
+	if err != nil || string(qml) != "qml-b" {
+		t.Fatalf("updated shell.qml = %q, err = %v, want qml-b", string(qml), err)
+	}
+}
+
+// El usuario crea y después borra uno de los archivos: nunca fue drift y no
+// se vuelve a crear; sigue ausente con sus defaults.
+func TestUserOwnedDeletedByUserStaysAbsentAndDriftFree(t *testing.T) {
+	t.Parallel()
+
+	fixtures := []userOwnedFixture{
+		{tag: "config-v1.0.0", zsh: "release-a", settings: "settings-v1\n", shell: "shell-v1\n", qml: "qml-a", theme: "theme-a"},
+		{tag: "config-v2.0.0", zsh: "release-b", settings: "settings-v2\n", shell: "shell-v2\n", qml: "qml-b", theme: "theme-b"},
+	}
+	operations, paths, _ := newConfigOperationsForUserOwned(t, fixtures)
+
+	settingsPath := filepath.Join(paths.home, ".config", "moonarch", "settings.toml")
+	var out bytes.Buffer
+	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v1.0.0"}); err != nil {
+		t.Fatalf("apply v1: %v\noutput: %s", err, out.String())
+	}
+	if err := os.WriteFile(settingsPath, []byte("gaps_in = 42\n"), 0o644); err != nil {
+		t.Fatalf("create user-owned settings: %v", err)
+	}
+	if err := os.Remove(settingsPath); err != nil {
+		t.Fatalf("delete user-owned settings: %v", err)
+	}
+
+	out.Reset()
+	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0"}); err != nil {
+		t.Fatalf("apply v2 reported drift for a user-deleted file: %v\noutput: %s", err, out.String())
+	}
+	if strings.Contains(strings.ToLower(out.String()), "drift") {
+		t.Fatalf("apply v2 output mentions drift for a user-deleted file:\n%s", out.String())
+	}
+	if _, err := os.Stat(settingsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deleted settings.toml was re-created: %v", err)
 	}
 }
 
@@ -570,8 +622,8 @@ func TestUserOwnedLegacyBaselineMigratesWithoutDrift(t *testing.T) {
 	}
 
 	baseline := configBaseline{dest: stale[dest]}
-	if err := patchUserOwnedTreeBaseline(baseline, inventory, paths); err != nil {
-		t.Fatalf("patch baseline with the artifact present: %v", err)
+	if unverifiable := patchUserOwnedTreeBaseline(baseline, inventory, paths); len(unverifiable) != 0 {
+		t.Fatalf("patch with the artifact present reported unverifiable trees: %v", unverifiable)
 	}
 
 	// The patched expectation must equal the artifact tree minus the pruned
@@ -612,52 +664,24 @@ func TestUserOwnedLegacyBaselineMigratesWithoutDrift(t *testing.T) {
 func TestUserOwnedLegacyBaselineWithoutRetainedArtifactKeepsIdentity(t *testing.T) {
 	t.Parallel()
 
-	userSettings := "gaps_in = 42\n# mi máquina\n"
-	fixtures := []userOwnedFixture{
-		{tag: "config-v1.0.0", zsh: "release-a", settings: "settings-v1\n", shell: "shell-v1\n", qml: "qml-a", theme: "theme-a"},
-		{tag: "config-v2.0.0", zsh: "release-b", settings: "settings-v2\n", shell: "shell-v2\n", qml: "qml-b", theme: "theme-b"},
-	}
-	operations, paths, identities := newConfigOperationsForUserOwned(t, fixtures)
+	// Árbol intacto + artefacto retenido ausente: el digest full-tree sigue
+	// coincidiendo con el registro legacy, así que el patch adopta el read
+	// pruned y el apply no pide autorización. El registro se reescribe antes
+	// de cualquier edición, como lo grabó de verdad una máquina pre-exención.
+	operations, paths, identities, settingsPath := newCacheMissFixture(t, false, false)
 
 	var out bytes.Buffer
-	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v1.0.0"}); err != nil {
-		t.Fatalf("apply v1: %v\noutput: %s", err, out.String())
-	}
-	state, err := release.ReadState(paths.state)
-	if err != nil || state.LastCompletedRunID == "" {
-		t.Fatalf("read state after apply v1: %v (state %#v)", err, state)
-	}
-
-	// The user owns the file now: their bytes, their edit.
-	settingsPath := filepath.Join(paths.home, ".config", "moonarch", "settings.toml")
-	if err := os.WriteFile(settingsPath, []byte(userSettings), 0o644); err != nil {
-		t.Fatalf("edit user-owned settings: %v", err)
-	}
-
-	// Rewrite the recorded inventory as pre-exemption: no Prune on any entry,
-	// and whole-tree digests for the two user-owned trees as the legacy reader
-	// recorded them before the user-owned entries existed.
-	rewriteInventoryAsPreExemption(t, paths, state.LastCompletedRunID,
-		filepath.Join(paths.home, ".config", "moonarch"),
-		filepath.Join(paths.home, ".config", "quickshell"))
-
-	// The retained artifact of the recorded run is gone.
-	if err := os.RemoveAll(filepath.Join(paths.artifacts, identities["config-v1.0.0"].Digest)); err != nil {
-		t.Fatalf("remove retained artifact: %v", err)
-	}
-
-	out.Reset()
 	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0"}); err != nil {
 		t.Fatalf("apply v2 without the retained artifact: %v\noutput: %s", err, out.String())
 	}
 	output := strings.ToLower(out.String())
-	if strings.Contains(output, "drift") || strings.Contains(output, "creation-pre") {
-		t.Fatalf("apply v2 fabricated drift evidence for existing trees:\n%s", out.String())
+	if strings.Contains(output, "drift") || strings.Contains(output, "creation-pre") || strings.Contains(output, "unverifiable") {
+		t.Fatalf("apply v2 fabricated drift evidence for intact trees:\n%s", out.String())
 	}
-	if got := readUserOwnedFile(t, settingsPath); got != userSettings {
-		t.Fatalf("user-owned settings.toml changed: got %q, want %q", got, userSettings)
+	if _, err := os.Stat(settingsPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("intact settings.toml exists but must not be seeded: %v", err)
 	}
-	state, err = release.ReadState(paths.state)
+	state, err := release.ReadState(paths.state)
 	if err != nil || state.Current == nil || *state.Current != identities["config-v2.0.0"] {
 		t.Fatalf("state after apply v2 = %#v, err = %v", state, err)
 	}
@@ -802,12 +826,12 @@ func TestUserOwnedLegacyBaselineWithArtifact(t *testing.T) {
 	})
 }
 
-// R4-REG-001: con el artefacto retenido ausente, un archivo gestionado del
-// tree modificado de verdad no puede adoptarse ni sobrescribirse en silencio.
-// El apply falla nombrando el tree y las dos salidas, sin tocar nada.
-func TestUserOwnedLegacyBaselineWithoutArtifactRefusesUnverifiableTree(t *testing.T) {
-	t.Parallel()
-
+// newCacheMissFixture prepara la máquina legacy con el cache de artefactos
+// limpio: inventario reescrito como lo grabó el código pre-exención, artefacto
+// retenido de la corrida registrada borrado, y el archivo gestionado shell.qml
+// manipulado si tamperQML. Devuelve la ruta de settings.toml editada.
+func newCacheMissFixture(t *testing.T, editSettings, tamperQML bool) (configOperations, configPaths, map[string]release.Identity, string) {
+	t.Helper()
 	userSettings := "gaps_in = 42\n"
 	fixtures := []userOwnedFixture{
 		{tag: "config-v1.0.0", zsh: "release-a", settings: "settings-v1\n", shell: "shell-v1\n", qml: "qml-a", theme: "theme-a"},
@@ -824,52 +848,149 @@ func TestUserOwnedLegacyBaselineWithoutArtifactRefusesUnverifiableTree(t *testin
 		t.Fatalf("read state after apply v1: %v (state %#v)", err, state)
 	}
 	settingsPath := filepath.Join(paths.home, ".config", "moonarch", "settings.toml")
-	if err := os.WriteFile(settingsPath, []byte(userSettings), 0o644); err != nil {
-		t.Fatalf("edit user-owned settings: %v", err)
-	}
+	// El inventario se reescribe ANTES de las ediciones: el digest whole-tree
+	// que graba es el de una máquina pre-exención con los bytes del artefacto,
+	// así que las ediciones posteriores son deltas no atribuibles.
 	rewriteInventoryAsPreExemption(t, paths, state.LastCompletedRunID,
 		filepath.Join(paths.home, ".config", "moonarch"),
 		filepath.Join(paths.home, ".config", "quickshell"))
-	qmlPath := filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml")
-	if err := os.WriteFile(qmlPath, []byte("user-tampered-qml"), 0o644); err != nil {
-		t.Fatalf("modify managed shell.qml: %v", err)
+	if editSettings {
+		if err := os.WriteFile(settingsPath, []byte(userSettings), 0o644); err != nil {
+			t.Fatalf("edit user-owned settings: %v", err)
+		}
+	}
+	if tamperQML {
+		qmlPath := filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml")
+		if err := os.WriteFile(qmlPath, []byte("user-tampered-qml"), 0o644); err != nil {
+			t.Fatalf("modify managed shell.qml: %v", err)
+		}
 	}
 	if err := os.RemoveAll(filepath.Join(paths.artifacts, identities["config-v1.0.0"].Digest)); err != nil {
 		t.Fatalf("remove retained artifact: %v", err)
 	}
+	return operations, paths, identities, settingsPath
+}
 
-	out.Reset()
-	err = operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0"})
-	if err == nil || errors.Is(err, errDriftAuthorizationRequired) {
-		t.Fatalf("apply v2 must fail with an unverifiable-tree error, got %v\noutput: %s", err, out.String())
+// R3-001/R4-001: con el artefacto retenido ausente, la base del registro
+// legacy incluye el archivo user-owned, así que una edición del usuario deja
+// el delta sin atribuir. El caso es una autorización, no un bloqueo: el
+// preflight emite la observación propia y --authorize-drift la resuelve de
+// verdad; con autorización el apply conserva los bytes del usuario.
+func TestUserOwnedLegacyBaselineWithoutArtifactAuthorizesUserEdit(t *testing.T) {
+	t.Parallel()
+
+	userSettings := "gaps_in = 42\n"
+	operations, paths, identities, settingsPath := newCacheMissFixture(t, true, false)
+
+	var out bytes.Buffer
+	err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0"})
+	if !errors.Is(err, errDriftAuthorizationRequired) {
+		t.Fatalf("apply v2 error = %v, want drift authorization required\noutput: %s", err, out.String())
 	}
-	for _, want := range []string{".config/quickshell", "Restore that run's artifact cache"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("unverifiable-tree error must name the tree and the way out, missing %q: %v", want, err)
+	for _, want := range []string{".config/moonarch", "[unverifiable]", unverifiableTreeNote, "--authorize-drift"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("drift evidence must name the tree, the class, the note and the exit, missing %q:\n%s", want, out.String())
 		}
 	}
-	// The refusal must not name an exit the user cannot execute: --authorize-drift
-	// needs an evidence token minted by the preflight, and this abort happens
-	// before the preflight runs.
-	if strings.Contains(err.Error(), "--authorize-drift") {
-		t.Fatalf("unverifiable-tree error offers --authorize-drift, which cannot bypass this refusal: %v", err)
-	}
-	if strings.Contains(out.String(), "drift") {
-		t.Fatalf("apply v2 printed drift evidence for an unverifiable tree:\n%s", out.String())
+
+	token := extractDriftToken(t, out.String())
+	out.Reset()
+	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0", AuthorizeDrift: token}); err != nil {
+		t.Fatalf("authorized apply v2: %v\noutput: %s", err, out.String())
 	}
 	if got := readUserOwnedFile(t, settingsPath); got != userSettings {
 		t.Fatalf("user-owned settings.toml changed: got %q, want %q", got, userSettings)
 	}
-	qml, err := os.ReadFile(qmlPath)
+	state, err := release.ReadState(paths.state)
+	if err != nil || state.Current == nil || *state.Current != identities["config-v2.0.0"] {
+		t.Fatalf("state after authorized apply v2 = %#v, err = %v", state, err)
+	}
+}
+
+// Con el artefacto ausente y un archivo gestionado modificado de verdad, el
+// delta tampoco es atribuible sin el artefacto: se exige autorización, y con
+// ella el apply sobrescribe el contenido gestionado porque el usuario acepta
+// explícitamente el estado observado.
+func TestUserOwnedLegacyBaselineWithoutArtifactAuthorizesManagedChange(t *testing.T) {
+	t.Parallel()
+
+	operations, paths, identities, settingsPath := newCacheMissFixture(t, false, true)
+
+	var out bytes.Buffer
+	err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0"})
+	if !errors.Is(err, errDriftAuthorizationRequired) {
+		t.Fatalf("apply v2 error = %v, want drift authorization required\noutput: %s", err, out.String())
+	}
+	for _, want := range []string{".config/quickshell", "[unverifiable]", unverifiableTreeNote, "--authorize-drift"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("drift evidence must name the tree, the class, the note and the exit, missing %q:\n%s", want, out.String())
+		}
+	}
+
+	token := extractDriftToken(t, out.String())
+	out.Reset()
+	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0", AuthorizeDrift: token}); err != nil {
+		t.Fatalf("authorized apply v2: %v\noutput: %s", err, out.String())
+	}
+	qml, err := os.ReadFile(filepath.Join(paths.home, ".config", "quickshell", "selene", "shell.qml"))
 	if err != nil {
-		t.Fatalf("read shell.qml after rejected apply: %v", err)
+		t.Fatalf("read shell.qml after authorized apply: %v", err)
 	}
-	if string(qml) != "user-tampered-qml" {
-		t.Fatalf("managed shell.qml changed on a rejected apply: got %q", string(qml))
+	if string(qml) != "qml-b" {
+		t.Fatalf("managed shell.qml = %q, want updated artifact bytes %q", string(qml), "qml-b")
 	}
-	state, err = release.ReadState(paths.state)
-	if err != nil || state.Current == nil || *state.Current != identities["config-v1.0.0"] {
-		t.Fatalf("rejected apply rotated state: %#v, err = %v", state, err)
+	if _, statErr := os.Stat(settingsPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("settings.toml exists after the authorized apply, want preserved absence: %v", statErr)
+	}
+	state, err := release.ReadState(paths.state)
+	if err != nil || state.Current == nil || *state.Current != identities["config-v2.0.0"] {
+		t.Fatalf("state after authorized apply v2 = %#v, err = %v", state, err)
+	}
+}
+
+// R3-001: un cambio de modo en la raíz de un árbol gestionado no pasa como
+// "sin cambios". Con el artefacto retenido ausente, el chequeo de manipulación
+// compara digest Y modo contra el registro: un chmod sobre la raíz exige la
+// autorización (misma observación [unverifiable]), y con ella el apply
+// reemplaza el árbol (el modo vuelve al del artefacto).
+func TestUserOwnedLegacyBaselineWithoutArtifactAuthorizesModeChange(t *testing.T) {
+	t.Parallel()
+
+	operations, paths, identities, _ := newCacheMissFixture(t, false, false)
+	moonarchDir := filepath.Join(paths.home, ".config", "moonarch")
+	if err := os.Chmod(moonarchDir, 0o700); err != nil {
+		t.Fatalf("chmod managed tree root: %v", err)
+	}
+
+	var out bytes.Buffer
+	err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0"})
+	if !errors.Is(err, errDriftAuthorizationRequired) {
+		t.Fatalf("apply v2 error = %v, want drift authorization required for the mode change\noutput: %s", err, out.String())
+	}
+	for _, want := range []string{".config/moonarch", "[unverifiable]", unverifiableTreeNote, "--authorize-drift"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("drift evidence must name the tree, the class, the note and the exit, missing %q:\n%s", want, out.String())
+		}
+	}
+
+	token := extractDriftToken(t, out.String())
+	out.Reset()
+	if err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v2.0.0", AuthorizeDrift: token}); err != nil {
+		t.Fatalf("authorized apply v2: %v\noutput: %s", err, out.String())
+	}
+	info, err := os.Stat(moonarchDir)
+	if err != nil {
+		t.Fatalf("stat managed tree root after authorized apply: %v", err)
+	}
+	if got := info.Mode().Perm(); got != 0o755 {
+		t.Fatalf("managed tree root mode after authorized apply = %#o, want the artifact mode 0755", got)
+	}
+	if _, statErr := os.Stat(filepath.Join(moonarchDir, "settings.toml")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("settings.toml exists after the authorized apply, want preserved absence: %v", statErr)
+	}
+	state, err := release.ReadState(paths.state)
+	if err != nil || state.Current == nil || *state.Current != identities["config-v2.0.0"] {
+		t.Fatalf("state after authorized apply v2 = %#v, err = %v", state, err)
 	}
 }
 

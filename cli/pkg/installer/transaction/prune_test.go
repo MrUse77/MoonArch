@@ -1,6 +1,7 @@
 package transaction
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -82,36 +83,21 @@ func TestCommitTreePreservesUserOwnedEntry(t *testing.T) {
 	}
 }
 
-func TestCommitTreeSeedsAbsentUserOwnedEntry(t *testing.T) {
-	repoRoot, dest, artifactUser := buildPrunePlan(t, "", true)
+// A pruned entry the destination does not have stays absent: the edition
+// does not seed user-owned files.
+func TestCommitTreeNeverSeedsUserOwnedEntry(t *testing.T) {
+	repoRoot, dest, _ := buildPrunePlan(t, "", true)
 	if _, err := os.Stat(filepath.Join(repoRoot, "tree", "user-owned.toml")); err != nil {
 		t.Fatalf("source fixture missing: %v", err)
 	}
-
-	got, err := os.ReadFile(filepath.Join(dest, "user-owned.toml"))
-	if err != nil {
-		t.Fatalf("read seeded entry: %v", err)
-	}
-	if string(got) != artifactUser {
-		t.Fatalf("seeded user-owned entry = %q, want artifact bytes %q", string(got), artifactUser)
-	}
-}
-
-func TestCommitTreeSeedsUserOwnedEntryOnFreshDestination(t *testing.T) {
-	_, dest, artifactUser := buildPrunePlan(t, "", false)
-
-	got, err := os.ReadFile(filepath.Join(dest, "user-owned.toml"))
-	if err != nil {
-		t.Fatalf("read seeded entry: %v", err)
-	}
-	if string(got) != artifactUser {
-		t.Fatalf("fresh destination user-owned entry = %q, want artifact bytes %q", string(got), artifactUser)
+	if _, err := os.Stat(filepath.Join(dest, "user-owned.toml")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("absent user-owned entry was seeded: %v", err)
 	}
 	managed, err := os.ReadFile(filepath.Join(dest, "managed.txt"))
 	if err != nil {
 		t.Fatalf("read managed entry: %v", err)
 	}
 	if string(managed) != "managed-v1" {
-		t.Fatalf("fresh destination managed entry = %q, want artifact bytes", string(managed))
+		t.Fatalf("managed entry = %q, want updated artifact bytes", string(managed))
 	}
 }

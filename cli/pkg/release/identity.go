@@ -24,7 +24,11 @@ type EvidenceObservation struct {
 	Path             string `json:"path"`     // managed-target destination
 	ExpectedIdentity string `json:"expected"` // planned pre-state identity (dev:ino + digest prefix)
 	ObservedIdentity string `json:"observed"` // actual pre-state at preflight
-	DriftClass       string `json:"class"`    // "replacement" | "removal" | "creation-pre"
+	DriftClass       string `json:"class"`    // "replacement" | "removal" | "creation-pre" | "unverifiable"
+	// Note explains an observation the identity strings alone cannot. It is
+	// bound into the evidence token like every other field and must only name
+	// exits the presented token actually resolves.
+	Note string `json:"note,omitempty"`
 }
 
 // EvidenceTokenInput is the canonical-JSON input for the evidence token. The

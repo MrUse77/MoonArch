@@ -666,7 +666,7 @@ func TestConfigApply_DriftAuthorizationBindsExactCandidateAndObservations(t *tes
 	}
 	candidate := release.Identity{Tag: "config-v2.0.0", Digest: strings.Repeat("c", 64)}
 
-	first, err := checkConfigPreflight(configPlan, reader, candidate, "")
+	first, err := checkConfigPreflight(configPlan, reader, candidate, "", nil)
 	if !errors.Is(err, errDriftAuthorizationRequired) {
 		t.Fatalf("first preflight error = %v, want drift authorization required", err)
 	}
@@ -677,7 +677,7 @@ func TestConfigApply_DriftAuthorizationBindsExactCandidateAndObservations(t *tes
 		t.Fatalf("observation paths = %#v, want sorted complete set", first.Observations)
 	}
 
-	second, err := checkConfigPreflight(configPlan, reader, candidate, first.Token)
+	second, err := checkConfigPreflight(configPlan, reader, candidate, first.Token, nil)
 	if err != nil {
 		t.Fatalf("matching evidence token rejected: %v", err)
 	}
@@ -686,7 +686,7 @@ func TestConfigApply_DriftAuthorizationBindsExactCandidateAndObservations(t *tes
 	}
 
 	reader[removal] = plan.PreState{Type: plan.StateAbsent}
-	changed, err := checkConfigPreflight(configPlan, reader, candidate, first.Token)
+	changed, err := checkConfigPreflight(configPlan, reader, candidate, first.Token, nil)
 	if err == nil || errors.Is(err, errDriftAuthorizationRequired) {
 		t.Fatalf("changed evidence error = %v, want token mismatch", err)
 	}
@@ -733,6 +733,7 @@ func TestConfigApply_UnboundAuthorizationCannotBypassCleanPreflight(t *testing.T
 		mapStateReader{destination: expected},
 		release.Identity{Tag: "config-v1.0.0", Digest: strings.Repeat("d", 64)},
 		"broad-force-value",
+		nil,
 	)
 	if !errors.Is(err, release.ErrUnboundForce) {
 		t.Fatalf("preflight error = %v, want ErrUnboundForce", err)
@@ -908,7 +909,7 @@ func TestConfigApply_DriftedRemovalBlocked(t *testing.T) {
 		readState: func(string) (*release.State, error) {
 			return &release.State{Current: &release.Identity{Tag: "config-v1.0.0", Digest: strings.Repeat("e", 64)}}, nil
 		},
-		loadBaseline: func(*release.State) (configBaseline, error) { return nil, nil },
+		loadBaseline: func(*release.State) (configBaseline, map[string]struct{}, error) { return nil, nil, nil },
 		buildPlan: func(string, string, release.Manifest, configBaseline, plan.StateReader) (plan.InstallationPlan, []string, error) {
 			return configPlan, []string{"tokyo-night"}, nil
 		},
@@ -958,7 +959,7 @@ func TestConfigApply_AuthorizedDriftRefreshesObservedStatesInTransaction(t *test
 	candidate := release.Identity{Tag: "config-v2.0.0", Digest: strings.Repeat("c", 64)}
 	reader := mapStateReader{replacement: {Type: plan.StateFile, Mode: 0o644, Digest: "local-zsh"}}
 
-	first, err := checkConfigPreflight(configPlan, reader, candidate, "")
+	first, err := checkConfigPreflight(configPlan, reader, candidate, "", nil)
 	if !errors.Is(err, errDriftAuthorizationRequired) || first.Token == "" {
 		t.Fatalf("first preflight = %#v, err = %v, want drift authorization with token", first, err)
 	}
@@ -980,7 +981,7 @@ func TestConfigApply_AuthorizedDriftRefreshesObservedStatesInTransaction(t *test
 		readState: func(string) (*release.State, error) {
 			return &release.State{Current: &release.Identity{Tag: "config-v1.0.0", Digest: strings.Repeat("e", 64)}}, nil
 		},
-		loadBaseline: func(*release.State) (configBaseline, error) { return nil, nil },
+		loadBaseline: func(*release.State) (configBaseline, map[string]struct{}, error) { return nil, nil, nil },
 		buildPlan: func(string, string, release.Manifest, configBaseline, plan.StateReader) (plan.InstallationPlan, []string, error) {
 			return configPlan, []string{"tokyo-night"}, nil
 		},
