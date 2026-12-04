@@ -304,6 +304,51 @@ func TestConfigApplyRefusesSelfOwnedTree(t *testing.T) {
 	assertUntouchedTree(t, before)
 }
 
+// A marker that cannot be read is not an unowned tree: the ownership cannot
+// be determined, and proceeding could overwrite a tree Selene owns. Apply
+// must refuse, before anything is mutated, with the recoveries the unreadable
+// case has: fix the permissions that make the marker unreadable, or remove
+// the marker file.
+func TestConfigApplyRefusesUnreadableMarkerTree(t *testing.T) {
+	t.Parallel()
+
+	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{seleneComponentFixture("config-v1.0.0")})
+	tree := filepath.Join(paths.home, ".config", "quickshell", "selene")
+	markerPath := seleneMarkerPath(paths.home)
+	// A self-symlink loop where the tree belongs makes every stat of the
+	// marker's path fail with ELOOP: the error is not not-exist, so it is not
+	// absence, and it fails whatever the euid is — a form of unreadable that
+	// also fails as root, unlike a chmod 000 file.
+	if err := os.MkdirAll(filepath.Dir(tree), 0o755); err != nil {
+		t.Fatalf("create quickshell dir: %v", err)
+	}
+	if err := os.Symlink(tree, tree); err != nil {
+		t.Fatalf("stage a symlink loop at the tree path: %v", err)
+	}
+
+	var out bytes.Buffer
+	err := operations.Apply(context.Background(), &out, configApplyRequest{Tag: "config-v1.0.0"})
+	if err == nil {
+		t.Fatalf("apply over an unreadable marker must refuse: the ownership cannot be determined\noutput: %s", out.String())
+	}
+	for _, want := range []string{markerPath, "ownership cannot be determined", "fix the permissions", "remove the marker file"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("refusal error %q does not mention %q", err.Error(), want)
+		}
+	}
+	// The refusal happened before anything was mutated: no tree, no state, no
+	// journal — the loop symlink is exactly where it was staged.
+	info, err := os.Lstat(tree)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("the tree path was disturbed: info=%v err=%v", info, err)
+	}
+	for _, absent := range []string{paths.state, paths.journal} {
+		if _, err := os.Stat(absent); !os.IsNotExist(err) {
+			t.Fatalf("the refused apply wrote %q: err=%v", absent, err)
+		}
+	}
+}
+
 // Rollback refuses the same way: restoring an earlier edition over a
 // self-owned tree is the same take-back, and it must not mutate anything.
 func TestConfigRollbackRefusesSelfOwnedTree(t *testing.T) {
@@ -457,6 +502,61 @@ func TestConfigApplyWarnsWhenMarkerCannotBeWritten(t *testing.T) {
 	info, err := os.Stat(markerPath)
 	if err != nil || !info.IsDir() {
 		t.Fatalf("the marker path was replaced instead of reported: info=%v err=%v", info, err)
+	}
+}
+
+// The review asked whether rewriting a corrupt (symlinked) marker follows
+// the link: it must not. WriteSeleneMarker stages a temp file and renames it
+// over the path, replacing the link entry, so the marker becomes a regular
+// file in the tree and the file the link pointed at outside the tree keeps
+// its bytes to the bit.
+func TestConfigApplyRewritesSymlinkedMarkerWithoutFollowingIt(t *testing.T) {
+	t.Parallel()
+
+	operations, paths, _ := newConfigOperationsForUserOwned(t, []userOwnedFixture{seleneComponentFixture("config-v1.0.0")})
+	applyFixture(t, operations, "config-v1.0.0")
+	markerPath := seleneMarkerPath(paths.home)
+
+	// A symlink at the marker path pointing at a file outside the tree: the
+	// link is corruption (it is not a regular file), and a rewrite that
+	// followed it would clobber the target's bytes.
+	target := filepath.Join(t.TempDir(), "outside-selene", release.SeleneMarkerName)
+	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		t.Fatalf("create link target dir: %v", err)
+	}
+	targetBefore := "owner=self bytes that must survive\n"
+	if err := os.WriteFile(target, []byte(targetBefore), 0o644); err != nil {
+		t.Fatalf("write link target: %v", err)
+	}
+	if err := os.Remove(markerPath); err != nil {
+		t.Fatalf("remove marker: %v", err)
+	}
+	if err := os.Symlink(target, markerPath); err != nil {
+		t.Fatalf("symlink the marker: %v", err)
+	}
+
+	output := applyFixture(t, operations, "config-v1.0.0")
+	if !strings.Contains(output, "could not be interpreted") {
+		t.Fatalf("apply did not report the symlinked marker:\n%s", output)
+	}
+
+	info, err := os.Lstat(markerPath)
+	if err != nil {
+		t.Fatalf("lstat rewritten marker: %v", err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Fatalf("the marker is still a symlink after the rewrite: mode=%v", info.Mode())
+	}
+	marker := readMarker(t, markerPath)
+	if marker.Owner != release.SeleneOwnerEdition {
+		t.Fatalf("rewritten marker owner = %q, want edition: corruption authorizes nobody", marker.Owner)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read link target after the rewrite: %v", err)
+	}
+	if string(data) != targetBefore {
+		t.Fatalf("the link target changed during the rewrite:\nbefore: %q\nafter:  %q", targetBefore, string(data))
 	}
 }
 

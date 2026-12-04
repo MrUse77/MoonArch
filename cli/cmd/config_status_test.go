@@ -266,6 +266,52 @@ func TestConfigStatus_ReportsComponentOwnership(t *testing.T) {
 	})
 }
 
+// A tree whose presence cannot be determined (the stat fails with something
+// other than not-exist) has an ownership nobody observed: reporting `absent`
+// would invent the one fact the apply refusal speaks in. Status reports the
+// ownership as unknown instead — the field stays empty in JSON, the text says
+// `ownership unknown` — and still never fails because of it.
+func TestConfigStatus_ReportsUnknownOwnershipWhenPresenceIsUnknown(t *testing.T) {
+	t.Parallel()
+
+	operations, home := writeComponentStatusFixture(t, seleneComponentManifest)
+	tree := filepath.Join(home, ".config", "quickshell", "selene")
+	// A self-symlink loop at the tree path makes the stat fail with ELOOP:
+	// not not-exist, and it fails whatever the euid is, so the unknown form
+	// is staged without permission games that root would bypass.
+	if err := os.MkdirAll(filepath.Dir(tree), 0o755); err != nil {
+		t.Fatalf("create quickshell dir: %v", err)
+	}
+	if err := os.Symlink(tree, tree); err != nil {
+		t.Fatalf("stage a symlink loop at the tree path: %v", err)
+	}
+
+	var out bytes.Buffer
+	if err := operations.Status(t.Context(), &out, configStatusRequest{JSON: true}); err != nil {
+		t.Fatalf("status JSON with an unstatable tree must not fail: %v", err)
+	}
+	component := statusComponent(t, decodeStatusJSON(t, &out))
+	if _, claimed := component["ownership"]; claimed {
+		t.Fatalf("unknown presence must not claim an ownership in JSON: %#v", component)
+	}
+	note, ok := component["note"].(string)
+	if !ok || !strings.Contains(note, "presence unknown") {
+		t.Fatalf("note = %#v, want an explicit presence-unknown motive", component["note"])
+	}
+
+	var textOut bytes.Buffer
+	if err := operations.Status(t.Context(), &textOut, configStatusRequest{}); err != nil {
+		t.Fatalf("status text with an unstatable tree must not fail: %v", err)
+	}
+	printed := textOut.String()
+	if strings.Contains(printed, "ownership absent") {
+		t.Fatalf("status text claims ownership absent while presence is unknown:\n%s", printed)
+	}
+	if !strings.Contains(printed, "presence unknown") || !strings.Contains(printed, "ownership unknown") {
+		t.Fatalf("status text = %q, want presence unknown and ownership unknown", printed)
+	}
+}
+
 func TestConfigStatus_ReportsComponentWithoutTreeAsNotPresent(t *testing.T) {
 	t.Parallel()
 

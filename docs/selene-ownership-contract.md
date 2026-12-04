@@ -80,9 +80,16 @@ validación es **incondicional**: la decisión no cuelga de otra fuente.
      `owner=edition` (vacía, con espacio o tab antes del `=`, en mayúsculas,
      con prefijo `x`, con tab después del valor, con `=` en el valor, con
      bytes no ASCII);
-   - **endurecimiento**: una línea cuya clave **contenga `owner` sin ser
-     exactamente `owner`**, comparando sin distinguir mayúsculas. Eso ataja
-     `xowner=`, `OWNER=`, `ownerfoo=` y `owner =` sin cerrar el formato.
+   - **endurecimiento (escaneo de la línea entera)**: cualquier línea que
+     **contenga la palabra `owner`** — sin distinguir mayúsculas, en
+     cualquier posición — y no sea exactamente `owner=self` u
+     `owner=edition` es corrupción. Es la misma regla de Selene: su
+     validador escanea la línea entera, así que una línea como `editor=owner`
+     o `owner_prev=` es corrupta para ellos aunque para un lector que sólo
+     mirara la clave fuera una clave desconocida; nosotros la adoptamos para
+     cerrar esa discrepancia. Ataja `xowner=`, `OWNER=`, `ownerfoo=`,
+     `owner =` y la palabra dentro del valor, sin cerrar el formato: una
+     línea sin la palabra se ignora, igual que del lado de ellos.
 
    **Todo lo demás se ignora**: `version`, `installed_at` y cualquier clave
    futura que no conozcamos, siempre que no dupliquen una clave conocida.
@@ -94,17 +101,18 @@ validación es **incondicional**: la decisión no cuelga de otra fuente.
    no conocemos: cualquiera de las dos partes puede extender el formato sin
    romper al otro. La corrupción se convierte en `edition`, nunca en dueñez.
 
-   **Regla para claves futuras: ninguna puede contener la palabra `owner`**
-   — ni como prefijo, sufijo ni en el medio: `owner_prev` u `owner_backup`
-   no pueden existir; `updated_at` o `seeded_by` sí. La razón es que las dos
-   partes miran distinto: nosotros miramos la **clave** (nuestro
-   endurecimiento ya trata toda clave que contenga `owner` sin ser
-   exactamente `owner` como corrupción), y los mantenedores de Selene miran
-   la **línea entera** — cualquier línea que contenga `owner` en cualquier
-   posición les resulta corrupta, aunque para nosotros fuera una clave
-   desconocida. Una clave futura con `owner` adentro sería ignorada por
-   nosotros y corrupta para ellos: exactamente la ventana de discrepancia
-   que este contrato quiere cerrar.
+   **Regla para claves futuras: ninguna línea puede contener la palabra
+   `owner`** — ni en la clave, ni en el valor, ni como prefijo, sufijo ni en
+   el medio: `owner_prev` u `owner_backup` no pueden existir, y un valor que
+   mencione `owner` (por ejemplo `editor=owner`) tampoco; `updated_at` o
+   `seeded_by` sí, y un valor que lleve las letras de otra clave (por
+   ejemplo `note=name`) también. Las dos partes miran ahora lo mismo: el
+   endurecimiento de nuestro lector es el **escaneo de la línea entera**,
+   igual que el validador de Selene — toda línea que contenga `owner` sin
+   ser exactamente `owner=self` u `owner=edition` es corrupción para los
+   dos. Antes nosotros mirábamos sólo la clave y ellos la línea entera:
+   `editor=owner` era válido para nosotros y corrupto para ellos, la ventana
+   de discrepancia que este endurecimiento cierra.
 
 Terminología fija, compartida por los dos repos, el código, los tests y
 `config status`: **`absent` · `old` · `corrupt` · `edition` · `self`**. Los
@@ -131,14 +139,23 @@ hay flag de override en 1.0.** Las dos salidas son:
 
 **MoonArch no tiene un `--force` equivalente.** Los marcadores `absent`,
 `corrupt` y `edition` siguen como hoy: la corrupción degrada a `edition`
-con un aviso, y un marcador que no se puede leer no es negativa — es
-indistinguible de un árbol sin dueño declarado, y el escritor del marcador
-reporta lo que no pudo leer después del commit.
+con un aviso. Un marcador que **no se puede leer** — el stat o la lectura
+fallan por algo distinto a no existir, que sigue siendo `absent` — **sí es
+negativa**: la dueñez no se puede determinar y un marcador ilegible es
+exactamente donde estaría una declaración `owner=self`, así que seguir
+adelante podría pisar un árbol de Selene. El error nombra el archivo del
+marcador, dice que la dueñez no se puede determinar y da las salidas de ese
+caso: arreglar los permisos que lo hacen ilegible, o borrar el archivo del
+marcador.
 
 `config status` reporta la dueñez de cada árbol (`absent|old|corrupt|edition|self`)
 como un campo más junto a `declared`/`present`/`observed`, en JSON y en
 texto, y nunca falla por eso: sin eso, un usuario no puede ver por qué el
-apply se niega.
+apply se niega. Cuando ni la presencia del árbol se pudo determinar (el stat
+falla por algo distinto a no existir), la dueñez se reporta como
+**desconocida** — el campo queda ausente en JSON y el texto dice
+`ownership unknown` — porque `absent` sería inventar el único hecho en el
+que habla la negativa.
 
 Además:
 
