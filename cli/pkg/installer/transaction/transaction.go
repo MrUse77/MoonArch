@@ -1323,12 +1323,13 @@ func (t *Transaction) commitTree(tgt plan.Target, boundSource *os.File, parent, 
 		return fmt.Errorf("chmod staging directory: %w", err)
 	}
 
-	// Rehydrate pruned entries before the destination is relocated: the
-	// destination's own copy of user-owned content wins, and an absent entry
-	// is seeded from the artifact so a fresh machine still gets the file.
-	if err := t.rehydratePrunedEntries(tgt, tmpDir); err != nil {
+	// Preserve pruned entries before the destination is relocated: the
+	// destination's own copy of user-owned content wins. An absent entry
+	// stays absent: the edition does not seed user-owned files, absence is
+	// the documented default.
+	if err := t.preservePrunedEntries(tgt, tmpDir); err != nil {
 		_ = t.fs.RemoveAll(tmpDir)
-		return fmt.Errorf("rehydrate pruned entries: %w", err)
+		return fmt.Errorf("preserve pruned entries: %w", err)
 	}
 
 	if tgt.PreState.Type != plan.StateAbsent {
@@ -1412,16 +1413,15 @@ func (t *Transaction) commitTree(tgt plan.Target, boundSource *os.File, parent, 
 	return nil
 }
 
-// rehydratePrunedEntries copies each pruned entry of a tree target into the
-// staged tree: the destination's own copy when present (never overwritten,
-// even if its bytes differ from the artifact), or the artifact's copy when the
-// destination lacks it (seed only when absent). It must run while the current
-// destination is still in place.
-func (t *Transaction) rehydratePrunedEntries(tgt plan.Target, stageDir string) error {
+// preservePrunedEntries copies each pruned entry of a tree target from the
+// destination into the staged tree, so replacing a managed tree never
+// destroys user-owned bytes that live inside it. A pruned entry the
+// destination does not have stays absent: the edition does not seed
+// user-owned files — without the file every value falls back to its default.
+func (t *Transaction) preservePrunedEntries(tgt plan.Target, stageDir string) error {
 	if len(tgt.Prune) == 0 {
 		return nil
 	}
-	source := resolvedSource(tgt)
 	for _, rel := range tgt.Prune {
 		relPath := filepath.FromSlash(filepath.Clean(rel))
 		if relPath == "." || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
@@ -1430,28 +1430,16 @@ func (t *Transaction) rehydratePrunedEntries(tgt plan.Target, stageDir string) e
 		userPath := filepath.Join(tgt.Destination, relPath)
 		stagePath := filepath.Join(stageDir, relPath)
 		userInfo, err := t.fs.Lstat(userPath)
-		switch {
-		case err == nil:
-			// The user owns this content: preserve their bytes, mode and link.
-			if err := t.copyTreeEntry(userPath, userInfo, stagePath); err != nil {
-				return fmt.Errorf("preserve user-owned entry %q: %w", rel, err)
-			}
-		case errors.Is(err, os.ErrNotExist):
-			srcPath := filepath.Join(source, relPath)
-			srcInfo, srcErr := t.fs.Lstat(srcPath)
-			if errors.Is(srcErr, os.ErrNotExist) {
-				// Nothing to seed: neither the destination nor the artifact
-				// has content at this path.
-				continue
-			}
-			if srcErr != nil {
-				return fmt.Errorf("stat source entry %q: %w", rel, srcErr)
-			}
-			if err := t.copyTreeEntry(srcPath, srcInfo, stagePath); err != nil {
-				return fmt.Errorf("seed user-owned entry %q: %w", rel, err)
-			}
-		default:
+		if errors.Is(err, os.ErrNotExist) {
+			// Absent stays absent: no seeding.
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("stat user-owned entry %q: %w", rel, err)
+		}
+		// The user owns this content: preserve their bytes, mode and link.
+		if err := t.copyTreeEntry(userPath, userInfo, stagePath); err != nil {
+			return fmt.Errorf("preserve user-owned entry %q: %w", rel, err)
 		}
 	}
 	return nil
@@ -1577,7 +1565,7 @@ func (t *Transaction) copyTreeBound(srcDir *os.File, prefix, dst string, tgt pla
 			if _, excluded := pruned[rel]; excluded {
 				// Pruned entries are not managed content: the artifact may ship
 				// them, but they are never copied. The destination's own copy
-				// is rehydrated later.
+				// is preserved by preservePrunedEntries before relocation.
 				continue
 			}
 			return &report.PlanDriftError{Target: tgt}

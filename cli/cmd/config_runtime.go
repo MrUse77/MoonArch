@@ -53,7 +53,7 @@ type configRuntimeDependencies struct {
 	cliVersion         string
 	acquireArtifact    func(context.Context, string) (acquiredConfigArtifact, error)
 	readState          func(string) (*release.State, error)
-	loadBaseline       func(*release.State) (configBaseline, error)
+	loadBaseline       func(*release.State) (configBaseline, map[string]struct{}, error)
 	buildPlan          func(string, string, release.Manifest, configBaseline, plan.StateReader) (plan.InstallationPlan, []string, error)
 	prepareTheme       func(string, []string, string) (configThemeMutation, error)
 	newTransaction     func(plan.InstallationPlan) configManagedTransaction
@@ -87,6 +87,12 @@ type acquiredConfigArtifact struct {
 type configBaseline map[string]plan.PreState
 
 var errDriftAuthorizationRequired = errors.New("configuration drift requires evidence-bound authorization")
+
+// unverifiableTreeNote is the note attached to the preflight observation for a
+// user-owned tree whose recorded legacy identity cannot be attributed without
+// the retained artifact. It promises only an exit the flag actually provides:
+// --authorize-drift mints and verifies a token over this exact observation.
+const unverifiableTreeNote = "the retained artifact of the recorded run is not available; the recorded basis includes the user-owned file, so this change cannot be attributed; --authorize-drift accepts the current state"
 
 type configPreflightResult struct {
 	Observations []release.EvidenceObservation
@@ -334,19 +340,25 @@ func destinationCoversUserOwnedPath(destination string, userOwnedDestinations []
 // When the retained artifact is not available, the recorded identity becomes
 // the tamper check: the destination is read on the basis the record was
 // written in and compared against the recorded digest. An intact tree is
-// adopted as the expected pre-state, drift-free by construction. Any
+// adopted as the expected pre-state, drift-free by construction. A legacy
 // difference is unattributable — the user's own config, which is not drift,
-// or managed content, which is — and must not be guessed: the function
-// returns an error naming the tree and the two ways out, and nothing is
-// written. Keeping the recorded identity in that case would fabricate false
-// replacement evidence for an intact tree; deleting the entry would fall
-// through resolveConfigPreState to StateAbsent (per-target inventories never
-// carry a StateDirectory ancestor, so its legacy path cannot fire) and
-// fabricate creation-pre evidence instead; adopting the current state without
-// verification blinds the apply to genuine managed modifications.
-func patchUserOwnedTreeBaseline(baseline configBaseline, inventory *transaction.Inventory, paths configPaths) error {
+// or managed content, which is — and must not be guessed: the destination
+// goes into the returned unverifiable set, the recorded identity stays in the
+// baseline untouched, and the preflight turns it into a dedicated,
+// authorizable observation so nothing is overwritten without
+// --authorize-drift. A pruned-basis difference is attributable managed
+// content: the recorded identity stays and the preflight's generic
+// replacement observation is honest. Keeping, deleting or blindly adopting
+// were all rejected in earlier rounds: keeping fabricates replacement
+// evidence for an intact tree, deleting falls through resolveConfigPreState
+// to StateAbsent (per-target inventories never carry a StateDirectory
+// ancestor, so its legacy path cannot fire) and fabricates creation-pre
+// evidence, and adopting without verification blinds the apply to genuine
+// managed modifications.
+func patchUserOwnedTreeBaseline(baseline configBaseline, inventory *transaction.Inventory, paths configPaths) map[string]struct{} {
+	unverifiable := map[string]struct{}{}
 	if baseline == nil || inventory == nil || inventory.ReleaseProvenance == nil || inventory.ReleaseProvenance.Digest == "" {
-		return nil
+		return unverifiable
 	}
 	artifactRoot := filepath.Join(paths.artifacts, inventory.ReleaseProvenance.Digest)
 	userOwned := userOwnedConfigDestinations(paths.home)
@@ -382,28 +394,38 @@ func patchUserOwnedTreeBaseline(baseline configBaseline, inventory *transaction.
 				continue
 			}
 		}
-		unchanged, verifyErr := destinationMatchesRecordedIdentity(destination, entry.InstalledDigest, len(entry.Target.Prune) == 0, excluded)
+		unchanged, verifyErr := destinationMatchesRecordedIdentity(destination, entry.InstalledDigest, entry.InstalledMode, len(entry.Target.Prune) == 0, excluded)
 		if verifyErr == nil && unchanged {
-			pre, adoptErr := plan.ReadPreStateExcluding(destination, excluded)
-			if adoptErr == nil {
+			if pre, adoptErr := plan.ReadPreStateExcluding(destination, excluded); adoptErr == nil {
 				baseline[destination] = pre
 				continue
 			}
-			verifyErr = adoptErr
 		}
-		// Do not offer --authorize-drift here: that flag needs an evidence token
-		// minted by the preflight, and this abort happens before the preflight
-		// runs. Naming an exit the user cannot execute sends them in circles.
-		return fmt.Errorf("cannot verify the managed content of %q: the retained artifact of the recorded run (%s) is not available and the tree changed since that run installed it; nothing was modified. Restore that run's artifact cache and retry", destination, inventory.ReleaseProvenance.Digest)
+		// The delta cannot be recomputed from the artifact and does not match
+		// the recorded identity. Nothing is adopted, nothing is deleted: the
+		// recorded identity stays in the baseline and the destination is
+		// reported for the preflight to convert into an authorizable
+		// observation (legacy basis) or the honest generic replacement one
+		// (pruned basis, where the delta is managed content).
+		if len(entry.Target.Prune) == 0 {
+			unverifiable[destination] = struct{}{}
+		}
 	}
-	return nil
+	return unverifiable
 }
 
 // destinationMatchesRecordedIdentity reports whether the destination still
 // carries the content recorded by the run: it is read on the basis the record
 // was written in (whole tree when the inventory predates the exemption,
-// pruned otherwise) and compared against the recorded digest.
-func destinationMatchesRecordedIdentity(destination, recorded string, legacyBasis bool, excluded map[string]struct{}) (bool, error) {
+// pruned otherwise) and compared against the recorded digest AND mode. The
+// mode comparison is a plain os.FileMode equality, the same canonical form
+// the transaction uses for inventory entries
+// (actual.Mode != entry.InstalledMode): both sides come from the same reader
+// pipeline, whose supportedMode keeps exactly the persistable bits (perm,
+// setuid, setgid, sticky) and strips type bits, so the comparison cannot be
+// fooled by type bits and the on-disk mode is read directly (umask does not
+// intervene after creation).
+func destinationMatchesRecordedIdentity(destination, recordedDigest string, recordedMode os.FileMode, legacyBasis bool, excluded map[string]struct{}) (bool, error) {
 	var pre plan.PreState
 	var err error
 	if legacyBasis {
@@ -414,7 +436,7 @@ func destinationMatchesRecordedIdentity(destination, recorded string, legacyBasi
 	if err != nil {
 		return false, err
 	}
-	return pre.Digest == recorded, nil
+	return pre.Digest == recordedDigest && pre.Mode == recordedMode, nil
 }
 
 // resolveConfigPreState assigns the pre-installation state of a desired target.
@@ -641,40 +663,42 @@ func baselineFromInventory(inventory *transaction.Inventory) (configBaseline, er
 	return baseline, nil
 }
 
-func loadConfigBaseline(state *release.State, paths configPaths) (configBaseline, error) {
+// loadConfigBaseline returns the baseline and the set of user-owned tree
+// destinations whose recorded legacy identity could not be verified without
+// the retained artifact; the preflight turns that set into authorizable
+// observations.
+func loadConfigBaseline(state *release.State, paths configPaths) (configBaseline, map[string]struct{}, error) {
 	if state == nil {
 		state = &release.State{}
 	}
 	if state.LastCompletedRunID != "" {
 		inventory, err := loadInventory(paths.backupRoot, state.LastCompletedRunID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if state.Current != nil {
 			if inventory.ReleaseProvenance == nil ||
 				inventory.ReleaseProvenance.Tag != state.Current.Tag ||
 				inventory.ReleaseProvenance.Digest != state.Current.Digest {
-				return nil, fmt.Errorf("inventory %q provenance does not match current verified identity", state.LastCompletedRunID)
+				return nil, nil, fmt.Errorf("inventory %q provenance does not match current verified identity", state.LastCompletedRunID)
 			}
 		}
 		baseline, err := baselineFromInventory(inventory)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if err := patchUserOwnedTreeBaseline(baseline, inventory, paths); err != nil {
-			return nil, err
-		}
-		return baseline, nil
+		unverifiable := patchUserOwnedTreeBaseline(baseline, inventory, paths)
+		return baseline, unverifiable, nil
 	}
 	if state.Current != nil {
-		return nil, errors.New("verified current identity has no completed inventory baseline")
+		return nil, nil, errors.New("verified current identity has no completed inventory baseline")
 	}
 	if paths.backupRoot == "" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	runs, err := listBackupRuns(paths.backupRoot)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, run := range runs {
 		inventory, err := loadInventory(paths.backupRoot, run.ID)
@@ -685,13 +709,11 @@ func loadConfigBaseline(state *release.State, paths configPaths) (configBaseline
 		if err == nil {
 			// An unverifiable user-owned tree stops the scan too: adopting an
 			// older run's baseline instead would sweep the problem under.
-			if patchErr := patchUserOwnedTreeBaseline(baseline, inventory, paths); patchErr != nil {
-				return nil, patchErr
-			}
-			return baseline, nil
+			unverifiable := patchUserOwnedTreeBaseline(baseline, inventory, paths)
+			return baseline, unverifiable, nil
 		}
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 func versionIdentity(identity *release.Identity) *release.VersionIdentity {
@@ -902,7 +924,7 @@ func retainedArtifactError(path string, cause error) error {
 	return fmt.Errorf("%w: retained artifact entry %q: %v", release.ErrArtifactRejected, path, cause)
 }
 
-func checkConfigPreflight(configPlan plan.InstallationPlan, reader plan.StateReader, candidate release.Identity, presented string) (configPreflightResult, error) {
+func checkConfigPreflight(configPlan plan.InstallationPlan, reader plan.StateReader, candidate release.Identity, presented string, unverifiable map[string]struct{}) (configPreflightResult, error) {
 	if reader == nil {
 		return configPreflightResult{}, errors.New("config preflight state reader is unavailable")
 	}
@@ -914,6 +936,25 @@ func checkConfigPreflight(configPlan plan.InstallationPlan, reader plan.StateRea
 		actual, err := reader.Read(target.Destination)
 		if err != nil {
 			return configPreflightResult{}, fmt.Errorf("scan managed target %q: %w", target.Destination, err)
+		}
+		if _, unverifiableTree := unverifiable[target.Destination]; unverifiableTree {
+			// The recorded legacy basis includes the user-owned file, so the
+			// delta cannot be attributed. Emit the dedicated observation —
+			// expected: the recorded identity, observed: the full-tree read —
+			// instead of the generic replacement one, so the note travels
+			// with the token and --authorize-drift resolves it.
+			full, fullErr := plan.DefaultStateReader().Read(target.Destination)
+			if fullErr != nil {
+				return configPreflightResult{}, fmt.Errorf("scan managed target %q: %w", target.Destination, fullErr)
+			}
+			observations = append(observations, release.EvidenceObservation{
+				Path:             target.Destination,
+				ExpectedIdentity: formatPreStateIdentity(target.PreState),
+				ObservedIdentity: formatPreStateIdentity(full),
+				DriftClass:       "unverifiable",
+				Note:             unverifiableTreeNote,
+			})
+			continue
 		}
 		if target.PreState == actual {
 			continue
@@ -964,6 +1005,9 @@ func printDriftEvidence(out io.Writer, result configPreflightResult) {
 	for _, observation := range result.Observations {
 		fmt.Fprintf(out, "- %s [%s]\n  expected: %s\n  observed: %s\n",
 			observation.Path, observation.DriftClass, observation.ExpectedIdentity, observation.ObservedIdentity)
+		if observation.Note != "" {
+			fmt.Fprintf(out, "  %s\n", observation.Note)
+		}
 	}
 	if result.Token != "" {
 		fmt.Fprintf(out, "authorize this exact candidate and observation set with --authorize-drift %s\n", result.Token)
@@ -1286,11 +1330,11 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 
 	loadBaseline := r.deps.loadBaseline
 	if loadBaseline == nil {
-		loadBaseline = func(state *release.State) (configBaseline, error) {
+		loadBaseline = func(state *release.State) (configBaseline, map[string]struct{}, error) {
 			return loadConfigBaseline(state, r.deps.paths)
 		}
 	}
-	baseline, err := loadBaseline(state)
+	baseline, unverifiable, err := loadBaseline(state)
 	if err != nil {
 		return err
 	}
@@ -1329,7 +1373,7 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 	}
 
 	preflight := func() error {
-		result, err := checkConfigPreflight(configPlan, reader, artifact.Identity, req.AuthorizeDrift)
+		result, err := checkConfigPreflight(configPlan, reader, artifact.Identity, req.AuthorizeDrift, unverifiable)
 		if err != nil && len(result.Observations) != 0 {
 			printDriftEvidence(out, result)
 		}
@@ -1453,11 +1497,11 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 	}
 	loadBaseline := r.deps.loadBaseline
 	if loadBaseline == nil {
-		loadBaseline = func(state *release.State) (configBaseline, error) {
+		loadBaseline = func(state *release.State) (configBaseline, map[string]struct{}, error) {
 			return loadConfigBaseline(state, r.deps.paths)
 		}
 	}
-	baseline, err := loadBaseline(state)
+	baseline, unverifiable, err := loadBaseline(state)
 	if err != nil {
 		return err
 	}
@@ -1492,7 +1536,7 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 	tx := newTransaction(configPlan)
 	candidate := *state.Previous
 	preflight := func() error {
-		result, err := checkConfigPreflight(configPlan, reader, candidate, req.AuthorizeDrift)
+		result, err := checkConfigPreflight(configPlan, reader, candidate, req.AuthorizeDrift, unverifiable)
 		if err != nil && len(result.Observations) != 0 {
 			printDriftEvidence(out, result)
 		}

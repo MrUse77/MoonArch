@@ -24,7 +24,9 @@ hoy ningún código del CLI lee `settings.toml`, así que el comando todavía no
 muestra nada de este archivo.
 
 Este archivo es **user-owned**: editarlo no lo pisa una actualización y no
-cuenta como drift.
+cuenta como drift. La edición **no instala** el archivo: `config apply` no
+crea ni re-crea `settings.toml`; si querés el template comentado, copialo vos
+mismo desde el repo. Sin archivo, todos los valores van a defaults.
 
 ## Claves del compositor
 
