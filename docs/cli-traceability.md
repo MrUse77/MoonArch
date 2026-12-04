@@ -57,8 +57,12 @@ Lista las fuentes de recuperación que existen en la máquina:
 ## Por qué `list` y `status` son dos cosas
 
 `config status` responde **"qué tengo puesto"**: la identidad verificada
-actual, los componentes declarados y observados, el estado del journal y los
-targets de propiedad del usuario. Es el estado vivo de la máquina.
+actual, los componentes declarados y observados, el estado del journal, los
+targets de propiedad del usuario y las **excepciones mantenidas**
+(`--keep`) de la edición aplicada — el inventario del último run completado
+es la fuente, así que dejan de mostrarse cuando otra edición es la current.
+El detalle de la excepción está en `docs/keep-exceptions.md`. Es el estado
+vivo de la máquina.
 
 `config list` responde **"de dónde recupero"**: qué quedó retenido en esta
 máquina (artefactos completos para un rollback, runs de backup con su
