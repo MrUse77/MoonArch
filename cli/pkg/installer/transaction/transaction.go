@@ -1122,6 +1122,16 @@ func (t *Transaction) restoreDirectory(tgt plan.Target, parent, base string) err
 		return fmt.Errorf("chmod restore directory: %w", err)
 	}
 
+	// User-owned content inside the tree stays exactly as it is on disk.
+	// The retained backup skipped the pruned entries when it was written, and
+	// the swap below relocates the whole destination, so without this the
+	// restore would silently destroy the user's bytes. The destination's own
+	// copy wins, same as apply; an absent entry stays absent (no seeding).
+	if err := t.preservePrunedEntries(tgt, stageDir); err != nil {
+		_ = t.fs.RemoveAll(stageDir)
+		return fmt.Errorf("preserve user-owned entries: %w", err)
+	}
+
 	destExists, err := pathExists(t.fs, tgt.Destination)
 	if err != nil {
 		_ = t.fs.RemoveAll(stageDir)

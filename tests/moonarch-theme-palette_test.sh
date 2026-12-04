@@ -455,6 +455,11 @@ verify_bundle_contract() {
                 fail "missing regular fragment '$file' in $id"
             }
         done
+        # waybar.css was retired from the bundle contract (1.0.0); any bundle
+        # carrying it again is a reintroduction the contract forbids.
+        [[ ! -e "$bundle/waybar.css" ]] || {
+            fail "retired fragment 'waybar.css' present in bundle: $id"
+        }
         assert_eq "$(fragment_json_value "$bundle/quickshell.json" version)" 1
         for pair in "2 success" "3 warning" "5 purple" "6 cyan" "8 gray"; do
             index="${pair%% *}"

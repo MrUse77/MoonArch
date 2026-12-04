@@ -80,6 +80,74 @@ func TestTransaction_RestoreTarget_Directory(t *testing.T) {
 	}
 }
 
+// A managed tree can hold user-owned content (the declaration in
+// pkg/release names the paths). Restoring the tree replaces it from the
+// retained backup, but the backup copy skipped the user-owned entries: the
+// swap would silently destroy bytes the user owns, including edits made
+// after the run. Restore must bring the managed files back and leave the
+// user-owned file exactly as it is on disk.
+func TestTransaction_RestoreTarget_DirectoryKeepsUserOwnedContent(t *testing.T) {
+	home := t.TempDir()
+	dest := filepath.Join(home, ".config", "quickshell")
+	backup := filepath.Join(home, ".dots-backups", "restore-test", "2e636f6e6669672f717569636b7368656c6c")
+
+	mustWriteRestoreFixture(t, filepath.Join(backup, "shell.qml"), []byte("qml original"), 0o644)
+	mustWriteRestoreFixture(t, filepath.Join(dest, "shell.qml"), []byte("qml installed"), 0o644)
+	mustWriteRestoreFixture(t, filepath.Join(dest, "selene", "shell.json"), []byte("edited by user"), 0o600)
+
+	p := restorePlan(t, []plan.Target{{
+		Destination: dest,
+		Kind:        plan.CopyTree,
+		PreState:    plan.PreState{Type: plan.StateDirectory, Mode: 0o755},
+		BackupPath:  backup,
+		Prune:       []string{"selene/shell.json"},
+	}})
+
+	if err := New(p).RestoreTarget(p.ManagedTargets()[0]); err != nil {
+		t.Fatalf("RestoreTarget() error = %v", err)
+	}
+	if got := readFileString(t, filepath.Join(dest, "shell.qml")); got != "qml original" {
+		t.Errorf("restored managed file = %q, want qml original", got)
+	}
+	if got := readFileString(t, filepath.Join(dest, "selene", "shell.json")); got != "edited by user" {
+		t.Errorf("user-owned file = %q, want the user's edited bytes", got)
+	}
+	info, err := os.Lstat(filepath.Join(dest, "selene", "shell.json"))
+	if err != nil {
+		t.Fatalf("stat user-owned file: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("user-owned file mode = %v, want 0600 preserved", info.Mode().Perm())
+	}
+}
+
+// A user-owned entry the destination does not have stays absent: the
+// edition does not seed user-owned files, and restore must not invent one
+// from the backup or from anywhere else.
+func TestTransaction_RestoreTarget_DirectoryDoesNotSeedUserOwnedContent(t *testing.T) {
+	home := t.TempDir()
+	dest := filepath.Join(home, ".config", "quickshell")
+	backup := filepath.Join(home, ".dots-backups", "restore-test", "2e636f6e6669672f717569636b7368656c6c")
+
+	mustWriteRestoreFixture(t, filepath.Join(backup, "shell.qml"), []byte("qml original"), 0o644)
+	mustWriteRestoreFixture(t, filepath.Join(dest, "shell.qml"), []byte("qml installed"), 0o644)
+
+	p := restorePlan(t, []plan.Target{{
+		Destination: dest,
+		Kind:        plan.CopyTree,
+		PreState:    plan.PreState{Type: plan.StateDirectory, Mode: 0o755},
+		BackupPath:  backup,
+		Prune:       []string{"selene/shell.json"},
+	}})
+
+	if err := New(p).RestoreTarget(p.ManagedTargets()[0]); err != nil {
+		t.Fatalf("RestoreTarget() error = %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "selene", "shell.json")); !os.IsNotExist(err) {
+		t.Errorf("user-owned file seeded by restore, stat error = %v", err)
+	}
+}
+
 func TestTransaction_RestoreTarget_Symlink(t *testing.T) {
 	home := t.TempDir()
 	dest := filepath.Join(home, "theme-link")
