@@ -26,19 +26,26 @@ check "la ruta está declarada user-owned" \
   grep -qF '"home/.zshrc.local"' "$repo_root/cli/pkg/release/userowned.go"
 
 # 2. El .zshrc real, corrido interactivo en un HOME temporal, carga el archivo
-#    local cuando existe y no falla cuando no está.
+#    local cuando existe y no falla cuando no está. ZDOTDIR se fija al mismo
+#    directorio: si el entorno lo trae exportado, zsh lee otro startup file y
+#    el test pasaría sin ejercitar el candidato.
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 cp "$zshrc" "$tmp_dir/.zshrc"
 probe='print -r -- "${MOONARCH_LOCAL_ESCAPE:-missing}"'
 
 printf 'export MOONARCH_LOCAL_ESCAPE=loaded\n' >"$tmp_dir/.zshrc.local"
-loaded="$(HOME="$tmp_dir" timeout 20 zsh -i -c "$probe" 2>/dev/null | tail -1 || true)"
+loaded="$(HOME="$tmp_dir" ZDOTDIR="$tmp_dir" timeout 20 zsh -i -c "$probe" 2>/dev/null | tail -1 || true)"
 check "con archivo local, el .zshrc lo carga" test "$loaded" = "loaded"
 
 rm -f "$tmp_dir/.zshrc.local"
-absent="$(HOME="$tmp_dir" timeout 20 zsh -i -c "$probe" 2>/dev/null | tail -1 || true)"
+absent="$(HOME="$tmp_dir" ZDOTDIR="$tmp_dir" timeout 20 zsh -i -c "$probe" 2>/dev/null | tail -1 || true)"
 check "sin archivo local, el .zshrc no falla ni inventa" test "$absent" = "missing"
+
+# 3. Sourcear el .zshrc sin el archivo local no deja status 1: un caller con
+#    set -e no puede abortar por una ausencia que es el caso normal.
+source_status="$(HOME="$tmp_dir" ZDOTDIR="$tmp_dir" timeout 20 zsh -i -c 'source "$HOME/.zshrc"; print -r -- "status=$?"' 2>/dev/null | tail -1 || true)"
+check "sin archivo local, sourcear el .zshrc devuelve 0" test "$source_status" = "status=0"
 
 if [[ $failures -gt 0 ]]; then
   printf '\nFallaron %d comprobaciones del archivo local de zsh.\n' "$failures" >&2
