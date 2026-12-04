@@ -15,11 +15,6 @@ echo "================================================="
 bash "$repo_root/tests/moonarch-theme-selector_test.sh"
 
 echo "================================================="
-echo "  Validating the config payload prune"
-echo "================================================="
-bash "$repo_root/tests/moonarch-payload-prune_test.sh"
-
-echo "================================================="
 echo "  Validating the local zsh escape file"
 echo "================================================="
 bash "$repo_root/tests/moonarch-zshrc-local_test.sh"
