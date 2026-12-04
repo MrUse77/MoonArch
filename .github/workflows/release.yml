@@ -140,6 +140,10 @@ jobs:
           # install.sh, so nothing shell-related ships in the archive.
           cp -a home assets "$payload/"
           rm -f "$payload/home/.local/share/moonarch/themes/current"
+          # The surviving submodules (nvim, the hypr plugin, the zsh plugins)
+          # bring their own Git worktree metadata; strip it before the catalog
+          # walk so it never enters the artifact or the user's config tree.
+          bash scripts/strip-vcs-metadata.sh "$payload"
           PAYLOAD="$payload" python3 - <<'PY'
           import hashlib, json, os, stat
           from pathlib import Path
