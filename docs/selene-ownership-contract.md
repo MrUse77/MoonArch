@@ -46,7 +46,7 @@ por la lógica de `install.sh` de Selene.
 
 La **dueñez del árbol** (quién lo sembró y quién puede tocarlo, según el
 marcador por máquina) y la **declaración del componente** (qué versión de la
-shell lleva la edición, según el `dependency_decls` del manifiesto del
+shell lleva la edición, según el campo `components` del manifiesto del
 artefacto) son **hechos distintos** y se reportan por separado:
 
 - `config status` reporta la **edición aplicada** por un lado y, por el otro,
