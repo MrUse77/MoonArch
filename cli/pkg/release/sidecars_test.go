@@ -1,10 +1,13 @@
 package release
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestMachineLocalTreePaths(t *testing.T) {
@@ -46,8 +49,8 @@ func TestReadSeleneMarker(t *testing.T) {
 	dir := t.TempDir()
 
 	missing := filepath.Join(dir, SeleneMarkerName)
-	if _, found, err := ReadSeleneMarker(missing); err != nil || found {
-		t.Fatalf("missing marker: found=%v err=%v, want found=false err=nil", found, err)
+	if _, state, err := ReadSeleneMarker(missing); err != nil || state != SeleneMarkerAbsent {
+		t.Fatalf("missing marker: state=%v err=%v, want absent err=nil", state, err)
 	}
 
 	cases := []struct {
@@ -57,8 +60,8 @@ func TestReadSeleneMarker(t *testing.T) {
 	}{
 		{
 			name:    "all keys",
-			content: "name=selene\nowner=self\nversion=v0.1.0\n",
-			want:    SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0"},
+			content: "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n",
+			want:    SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
 		},
 		{
 			name:    "comments and blanks are ignored",
@@ -66,9 +69,9 @@ func TestReadSeleneMarker(t *testing.T) {
 			want:    SeleneMarker{Name: "selene", Owner: "edition"},
 		},
 		{
-			name:    "spaces around the separator are tolerated",
-			content: "name = selene\nowner = self\n",
-			want:    SeleneMarker{Name: "selene", Owner: "self"},
+			name:    "a marker without owner is old, not corrupt",
+			content: "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\n",
+			want:    SeleneMarker{Name: "selene", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
 		},
 	}
 	for _, tc := range cases {
@@ -77,9 +80,13 @@ func TestReadSeleneMarker(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.content), 0o644); err != nil {
 				t.Fatalf("write marker: %v", err)
 			}
-			got, found, err := ReadSeleneMarker(path)
-			if err != nil || !found {
-				t.Fatalf("read marker: found=%v err=%v", found, err)
+			got, state, err := ReadSeleneMarker(path)
+			wantState := SeleneMarkerValid
+			if tc.want.Owner == "" {
+				wantState = SeleneMarkerOld
+			}
+			if err != nil || state != wantState {
+				t.Fatalf("read marker: state=%v err=%v, want %v err=nil", state, err, wantState)
 			}
 			if got != tc.want {
 				t.Fatalf("marker = %+v, want %+v", got, tc.want)
@@ -87,22 +94,127 @@ func TestReadSeleneMarker(t *testing.T) {
 		})
 	}
 
-	t.Run("a file with no keys is not a marker", func(t *testing.T) {
+	t.Run("a file with no contract keys is corrupt, not absent", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), SeleneMarkerName)
 		if err := os.WriteFile(path, []byte("garbage\n"), 0o644); err != nil {
 			t.Fatalf("write marker: %v", err)
 		}
-		if _, found, err := ReadSeleneMarker(path); err != nil || found {
-			t.Fatalf("garbage file: found=%v err=%v, want found=false err=nil", found, err)
+		if _, state, err := ReadSeleneMarker(path); err != nil || state != SeleneMarkerCorrupt {
+			t.Fatalf("garbage file: state=%v err=%v, want corrupt err=nil", state, err)
+		}
+	})
+
+	t.Run("a marker that is not a regular file is corrupt", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), SeleneMarkerName)
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			t.Fatalf("replace marker with a directory: %v", err)
+		}
+		if _, state, err := ReadSeleneMarker(path); err != nil || state != SeleneMarkerCorrupt {
+			t.Fatalf("directory marker: state=%v err=%v, want corrupt err=nil", state, err)
+		}
+	})
+
+	t.Run("a marker that cannot be read is an error", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "locked", SeleneMarkerName)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("name=selene\n"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ReadSeleneMarker(path); err == nil {
+			t.Fatal("an unreadable marker must be reported as an error, not as a state")
+		}
+	})
+
+	t.Run("CRLF is not corruption: it parses and is repaired on the next apply", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), SeleneMarkerName)
+		crlf := "name=selene\r\nversion=v0.1.0\r\ninstalled_at=2025-01-02T03:04:05Z\r\nowner=self\r\n"
+		if err := os.WriteFile(path, []byte(crlf), 0o644); err != nil {
+			t.Fatalf("write CRLF marker: %v", err)
+		}
+		got, state, err := ReadSeleneMarker(path)
+		if err != nil || state != SeleneMarkerValid {
+			t.Fatalf("CRLF marker: state=%v err=%v, want valid err=nil", state, err)
+		}
+		want := SeleneMarker{Name: "selene", Owner: "self", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"}
+		if got != want {
+			t.Fatalf("CRLF marker parsed as %+v, want %+v", got, want)
+		}
+
+		// The next apply keeps the marker's own ownership and seeded time and
+		// rewrites the file with LF: their gates reject CRLF, we repair it.
+		clock := func() time.Time { return time.Date(2026, 12, 4, 13, 20, 5, 0, time.UTC) }
+		marker := SeleneMarkerFor(got, state, SeleneOwnerEdition, "v0.1.0", clock)
+		if marker.Owner != SeleneOwnerSelf || marker.InstalledAt != "2025-01-02T03:04:05Z" {
+			t.Fatalf("apply took the marker's own state back: %+v", marker)
+		}
+		if err := WriteSeleneMarker(path, marker); err != nil {
+			t.Fatalf("rewrite marker: %v", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("read rewritten marker: %v", err)
+		}
+		if bytes.ContainsRune(data, '\r') {
+			t.Fatalf("CRLF survived the rewrite: %q", data)
+		}
+		if string(data) != "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n" {
+			t.Fatalf("rewritten marker = %q", data)
+		}
+	})
+
+	t.Run("corruption authorizes nobody", func(t *testing.T) {
+		valid := "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\n"
+		cases := []struct {
+			name    string
+			content string
+		}{
+			{name: "duplicated owner", content: valid + "owner=self\nowner=edition\n"},
+			{name: "owner value empty", content: valid + "owner=\n"},
+			{name: "space before the equals", content: valid + "owner =self\n"},
+			{name: "uppercase key", content: valid + "Owner=self\n"},
+			{name: "uppercase value", content: valid + "owner=Self\n"},
+			{name: "x-prefixed key", content: valid + "xowner=self\n"},
+			{name: "x-prefixed value", content: valid + "owner=xself\n"},
+			{name: "tab before the equals", content: valid + "owner\t=self\n"},
+			{name: "tab after the value", content: valid + "owner=self\t\n"},
+			{name: "equals in the value", content: valid + "owner=self=x\n"},
+			{name: "non-ascii bytes in the value", content: valid + "owner=s\u00e9lf\n"},
+			{name: "non-ascii bytes in the key", content: valid + "own\u00e9r=self\n"},
+			{name: "owner line without equals", content: valid + "owner\n"},
+			{name: "unknown key", content: valid + "editor=vim\nowner=self\n"},
+			{name: "name is not selene", content: "name=quickshell\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
+			{name: "name is absent", content: "version=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
+			{name: "duplicated name", content: "name=selene\nname=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
+			{name: "duplicated version", content: "name=selene\nversion=v0.1.0\nversion=v0.2.0\ninstalled_at=2025-01-02T03:04:05Z\nowner=self\n"},
+			{name: "duplicated installed_at", content: "name=selene\nversion=v0.1.0\ninstalled_at=2025-01-02T03:04:05Z\ninstalled_at=2026-01-02T03:04:05Z\nowner=self\n"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), SeleneMarkerName)
+				if err := os.WriteFile(path, []byte(tc.content), 0o644); err != nil {
+					t.Fatalf("write marker: %v", err)
+				}
+				marker, state, err := ReadSeleneMarker(path)
+				if err != nil || state != SeleneMarkerCorrupt {
+					t.Fatalf("state=%v marker=%+v err=%v, want corrupt err=nil", state, marker, err)
+				}
+				if marker != (SeleneMarker{}) {
+					t.Fatalf("a corrupt marker must not carry interpretable state: %+v", marker)
+				}
+			})
 		}
 	})
 }
 
+// The marker is the four-line shape the contract fixes, in order, LF only,
+// no BOM, and a single owner= line: it is rewritten whole, never appended to.
 func TestWriteSeleneMarker(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, SeleneMarkerName)
-	want := SeleneMarker{Name: "selene", Owner: "edition", Version: "v0.1.0"}
+	want := SeleneMarker{Name: "selene", Owner: "edition", Version: "v0.1.0", InstalledAt: "2026-12-04T13:20:05Z"}
 	if err := WriteSeleneMarker(path, want); err != nil {
 		t.Fatalf("write marker: %v", err)
 	}
@@ -111,12 +223,23 @@ func TestWriteSeleneMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read written marker: %v", err)
 	}
-	if got := string(data); got != "name=selene\nowner=edition\nversion=v0.1.0\n" {
-		t.Fatalf("marker content = %q", got)
+	wantContent := "name=selene\nversion=v0.1.0\ninstalled_at=2026-12-04T13:20:05Z\nowner=edition\n"
+	if got := string(data); got != wantContent {
+		t.Fatalf("marker content = %q, want %q", got, wantContent)
 	}
-	got, found, err := ReadSeleneMarker(path)
-	if err != nil || !found || got != want {
-		t.Fatalf("round trip = %+v found=%v err=%v, want %+v", got, found, err, want)
+	if bytes.Contains(data, []byte{'\r'}) {
+		t.Fatalf("marker carries CR bytes: %q", data)
+	}
+	if !bytes.HasPrefix(data, []byte("name=")) {
+		t.Fatalf("marker does not start with name= (BOM?): %q", data)
+	}
+	if got := strings.Count(string(data), "owner="); got != 1 {
+		t.Fatalf("marker carries %d owner= lines, want exactly 1", got)
+	}
+
+	got, state, err := ReadSeleneMarker(path)
+	if err != nil || state != SeleneMarkerValid || got != want {
+		t.Fatalf("round trip = %+v state=%v err=%v, want %+v", got, state, err, want)
 	}
 
 	entries, err := os.ReadDir(dir)
@@ -130,50 +253,98 @@ func TestWriteSeleneMarker(t *testing.T) {
 	}
 }
 
+// installed_at records when the tree was seeded, not the last apply: a
+// marker that already exists keeps its stamp, a created marker gets one.
+func TestSeleneMarkerForInstalledAt(t *testing.T) {
+	t.Parallel()
+	seeded := SeleneMarker{Name: "selene", Owner: SeleneOwnerSelf, Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"}
+	clock := func() time.Time { return time.Date(2026, 12, 4, 13, 20, 5, 0, time.UTC) }
+
+	created := SeleneMarkerFor(SeleneMarker{}, SeleneMarkerAbsent, "", "v0.1.0", clock)
+	if created.InstalledAt != "2026-12-04T13:20:05Z" {
+		t.Fatalf("created installed_at = %q, want the clock's 2026-12-04T13:20:05Z", created.InstalledAt)
+	}
+	if created.InstalledAt == "" {
+		t.Fatal("a created marker carries no installed_at stamp")
+	}
+	if _, err := time.Parse(time.RFC3339, created.InstalledAt); err != nil {
+		t.Fatalf("created installed_at = %q is not RFC3339: %v", created.InstalledAt, err)
+	}
+
+	preserved := SeleneMarkerFor(seeded, SeleneMarkerValid, "edition", "v0.1.0", clock)
+	if preserved.InstalledAt != "2025-01-02T03:04:05Z" {
+		t.Fatalf("installed_at = %q, want the seeded 2025-01-02T03:04:05Z preserved", preserved.InstalledAt)
+	}
+}
+
 func TestSeleneMarkerFor(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name      string
 		existing  SeleneMarker
-		exists    bool
+		state     SeleneMarkerState
 		declared  string
 		wantOwner string
 	}{
-		{name: "no marker, no setting", wantOwner: SeleneOwnerEdition},
-		{name: "no marker, setting self", declared: "self", wantOwner: SeleneOwnerSelf},
-		{name: "no marker, setting edition", declared: "edition", wantOwner: SeleneOwnerEdition},
-		{name: "no marker, unrecognized setting", declared: "whoever", wantOwner: SeleneOwnerEdition},
+		{name: "no marker, no setting", state: SeleneMarkerAbsent, wantOwner: SeleneOwnerEdition},
+		{name: "no marker, setting self", state: SeleneMarkerAbsent, declared: "self", wantOwner: SeleneOwnerSelf},
+		{name: "no marker, setting edition", state: SeleneMarkerAbsent, declared: "edition", wantOwner: SeleneOwnerEdition},
+		{name: "no marker, unrecognized setting", state: SeleneMarkerAbsent, declared: "whoever", wantOwner: SeleneOwnerEdition},
 		{
 			name:      "existing self survives an apply that would declare edition",
 			existing:  SeleneMarker{Name: "selene", Owner: SeleneOwnerSelf},
-			exists:    true,
+			state:     SeleneMarkerValid,
 			wantOwner: SeleneOwnerSelf,
 		},
 		{
 			name:      "existing edition governs over a setting that asks for self",
 			existing:  SeleneMarker{Name: "selene", Owner: SeleneOwnerEdition},
-			exists:    true,
+			state:     SeleneMarkerValid,
 			declared:  "self",
 			wantOwner: SeleneOwnerEdition,
 		},
 		{
 			name:      "an unrecognized owner already on disk falls to edition",
 			existing:  SeleneMarker{Name: "selene", Owner: "nobody"},
-			exists:    true,
+			state:     SeleneMarkerValid,
+			wantOwner: SeleneOwnerEdition,
+		},
+		{
+			name:      "an old marker is the shell's tree whatever the setting says",
+			existing:  SeleneMarker{Name: "selene", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"},
+			state:     SeleneMarkerOld,
+			declared:  SeleneOwnerEdition,
+			wantOwner: SeleneOwnerSelf,
+		},
+		{
+			name:      "corruption authorizes nobody, whatever the setting says",
+			state:     SeleneMarkerCorrupt,
+			declared:  SeleneOwnerSelf,
 			wantOwner: SeleneOwnerEdition,
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := SeleneMarkerFor(tc.existing, tc.exists, tc.declared, "v0.1.0")
+			got := SeleneMarkerFor(tc.existing, tc.state, tc.declared, "v0.1.0", func() time.Time { return time.Date(2026, 12, 4, 13, 20, 5, 0, time.UTC) })
 			if got.Owner != tc.wantOwner {
 				t.Fatalf("owner = %q, want %q", got.Owner, tc.wantOwner)
 			}
 			if got.Name != "selene" || got.Version != "v0.1.0" {
 				t.Fatalf("marker = %+v, want name=selene version=v0.1.0", got)
 			}
+			if got.InstalledAt == "" {
+				t.Fatal("the composed marker carries no installed_at")
+			}
 		})
 	}
+
+	t.Run("an old marker keeps the seeded installed_at", func(t *testing.T) {
+		existing := SeleneMarker{Name: "selene", Version: "v0.1.0", InstalledAt: "2025-01-02T03:04:05Z"}
+		got := SeleneMarkerFor(existing, SeleneMarkerOld, "", "v0.1.0", func() time.Time { return time.Date(2026, 12, 4, 13, 20, 5, 0, time.UTC) })
+		if got.InstalledAt != "2025-01-02T03:04:05Z" {
+			t.Fatalf("installed_at = %q, want the seeded value preserved", got.InstalledAt)
+		}
+	})
 }
 
 func TestReadMachineSettings(t *testing.T) {
