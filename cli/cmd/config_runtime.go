@@ -1471,6 +1471,10 @@ func (r *configRuntime) writeMachineLocalSidecars(out io.Writer, manifest releas
 		return
 	}
 	declaredOwner := release.SeleneSettingsOwner(settings)
+	now := r.deps.now
+	if now == nil {
+		now = time.Now
+	}
 	for _, component := range manifest.Components {
 		targets := release.MachineLocalWriteTargets(component.Path)
 		if len(targets) == 0 {
@@ -1492,12 +1496,15 @@ func (r *configRuntime) writeMachineLocalSidecars(out io.Writer, manifest releas
 		}
 		for _, name := range targets {
 			markerPath := filepath.Join(root, filepath.FromSlash(name))
-			existing, exists, err := release.ReadSeleneMarker(markerPath)
+			existing, state, err := release.ReadSeleneMarker(markerPath)
 			if err != nil {
 				warn("read %q: %v", markerPath, err)
 				continue
 			}
-			marker := release.SeleneMarkerFor(existing, exists, declaredOwner, component.Tag)
+			if state == release.SeleneMarkerCorrupt {
+				fmt.Fprintf(out, "warning: ownership marker at %q could not be interpreted; the next apply rewrites it with owner=edition\n", markerPath)
+			}
+			marker := release.SeleneMarkerFor(existing, state, declaredOwner, component.Tag, now)
 			if err := release.WriteSeleneMarker(markerPath, marker); err != nil {
 				warn("write %q: %v", markerPath, err)
 			}

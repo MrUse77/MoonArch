@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Machine-local sidecars are files `config apply` writes per machine inside a
@@ -47,17 +48,44 @@ const (
 // escapes on purpose: a JSON policy file would accept an escaped key that a
 // scanner matching the literal string would miss.
 const (
-	seleneMarkerNameKey    = "name"
-	seleneMarkerOwnerKey   = "owner"
-	seleneMarkerVersionKey = "version"
+	seleneMarkerNameKey        = "name"
+	seleneMarkerOwnerKey       = "owner"
+	seleneMarkerVersionKey     = "version"
+	seleneMarkerInstalledAtKey = "installed_at"
 )
 
 // SeleneMarker is the ownership state of one installed shell tree.
 type SeleneMarker struct {
-	Name    string
-	Owner   string
-	Version string
+	Name        string
+	Owner       string
+	Version     string
+	InstalledAt string
 }
+
+// SeleneMarkerState is what ReadSeleneMarker concluded about the marker file.
+// The states are exhaustive on purpose: apply has to be able to decide from
+// the state alone, with no other source consulted.
+type SeleneMarkerState int
+
+const (
+	// SeleneMarkerAbsent: the file does not exist. Absence is the documented
+	// edition default, and the machine setting decides what is written.
+	SeleneMarkerAbsent SeleneMarkerState = iota
+	// SeleneMarkerOld: name=selene and no owner line. The file was written by
+	// Selene's installer before the owner key existed, and a tree the shell
+	// installed belongs to the shell: self, regardless of the machine
+	// setting. The next apply completes the marker with owner=self.
+	SeleneMarkerOld
+	// SeleneMarkerCorrupt: the file exists but cannot be interpreted (not a
+	// regular file, name=selene missing, owner duplicated, or an owner line
+	// that does not parse as owner=<valor>). Corruption authorizes nobody:
+	// edition, regardless of the machine setting, and the next apply
+	// rewrites the marker whole.
+	SeleneMarkerCorrupt
+	// SeleneMarkerValid: name=selene and exactly one owner line; its owner
+	// governs.
+	SeleneMarkerValid
+)
 
 // MachineLocalWriteTargets returns the sidecar paths apply writes into the
 // component tree itself. Unlike MachineLocalTreePaths, it answers only for the
@@ -99,34 +127,144 @@ func MachineLocalTreePaths(artifactTreeRel string) []string {
 	return out
 }
 
-// ReadSeleneMarker reads the marker at path. A missing file reports no marker
-// and no error: absence is the documented edition default, not a failure.
-func ReadSeleneMarker(path string) (SeleneMarker, bool, error) {
-	data, err := os.ReadFile(path)
+// ReadSeleneMarker reads the marker at path and reports one of four states.
+// A missing file is SeleneMarkerAbsent, never an error: absence is the
+// documented edition default, not a failure. A file that exists but cannot
+// be interpreted is SeleneMarkerCorrupt: corruption authorizes nobody, and
+// the caller decides what it falls back to. CRLF is not corruption here: the
+// scanner normalizes it, and the next apply rewrites the marker with LF,
+// repairing what their gates would reject.
+func ReadSeleneMarker(path string) (SeleneMarker, SeleneMarkerState, error) {
+	info, err := os.Stat(path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return SeleneMarker{}, false, nil
+			return SeleneMarker{}, SeleneMarkerAbsent, nil
 		}
-		return SeleneMarker{}, false, err
+		return SeleneMarker{}, SeleneMarkerAbsent, err
 	}
-	values := parseKeyValueLines(data)
-	if len(values) == 0 {
-		return SeleneMarker{}, false, nil
+	if !info.Mode().IsRegular() {
+		return SeleneMarker{}, SeleneMarkerCorrupt, nil
 	}
-	return SeleneMarker{
-		Name:    values[seleneMarkerNameKey],
-		Owner:   values[seleneMarkerOwnerKey],
-		Version: values[seleneMarkerVersionKey],
-	}, true, nil
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return SeleneMarker{}, SeleneMarkerAbsent, err
+	}
+	marker, state := parseSeleneMarker(data)
+	return marker, state, nil
+}
+
+// parseSeleneMarker interprets the marker's bytes and classifies the file.
+//
+// The marker is a fixed `clave=valor` form, so the parse is strict: only the
+// four contract keys may appear (an unknown key is not our format), a key
+// line must be exactly `key=value` with no spaces around the separator, and
+// any duplicated key is corruption. Blank lines and `#` comments are
+// ignorable, and only CR is stripped, so a CRLF marker still parses and gets
+// repaired on the next apply.
+//
+// The owner line alone decides between valid, old and corrupt:
+//
+//   - exactly one owner line reading exactly `owner=self` or `owner=edition`
+//     is valid, and its value is taken verbatim;
+//   - name=selene with no owner line at all is old (written by Selene's
+//     installer before the key existed);
+//   - anything else an owner line can be (empty value, spaces or a tab around
+//     the separator, other case, a prefix, a second `=`, non-ASCII bytes, a
+//     duplicate) is corruption: corruption authorizes nobody.
+func parseSeleneMarker(data []byte) (SeleneMarker, SeleneMarkerState) {
+	var (
+		values     = make(map[string]string)
+		nameCount  int
+		nameExact  bool
+		ownerCount int
+		ownerExact string
+		corrupt    bool
+	)
+	scanner := bufio.NewScanner(bytes.NewReader(data))
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		key, value, hasEquals := strings.Cut(line, "=")
+		if !hasEquals {
+			// A bare word cannot carry a value; if it wants to be the owner or
+			// the name line, it is a malformed one.
+			if key := strings.TrimSpace(line); strings.EqualFold(key, seleneMarkerOwnerKey) {
+				ownerCount++
+			}
+			continue
+		}
+		trimmedKey := strings.TrimSpace(key)
+		if trimmedKey != key {
+			// Spaces around the separator: only ever seen on lines that wanted
+			// to be contract lines, so they corrupt the parse.
+			corrupt = true
+			continue
+		}
+		switch {
+		case trimmedKey == seleneMarkerOwnerKey:
+			ownerCount++
+			if line == seleneMarkerOwnerKey+"="+SeleneOwnerSelf || line == seleneMarkerOwnerKey+"="+SeleneOwnerEdition {
+				ownerExact = trimmedKey
+				values[seleneMarkerOwnerKey] = line[len(seleneMarkerOwnerKey)+1:]
+			}
+		case trimmedKey == seleneMarkerNameKey:
+			nameCount++
+			if line == seleneMarkerNameKey+"=selene" {
+				nameExact = true
+				values[seleneMarkerNameKey] = "selene"
+			}
+		case trimmedKey == seleneMarkerVersionKey || trimmedKey == seleneMarkerInstalledAtKey:
+			if _, dup := values[trimmedKey]; dup {
+				corrupt = true
+				continue
+			}
+			values[trimmedKey] = trimSettingValue(strings.TrimSpace(value))
+		default:
+			// A key the contract does not declare: the file is not the agreed
+			// shape, and an unknown key authorizes nobody.
+			corrupt = true
+		}
+	}
+	if nameCount > 1 || (nameCount == 1 && !nameExact) || ownerCount > 1 {
+		corrupt = true
+	}
+	marker := SeleneMarker{
+		Name:        values[seleneMarkerNameKey],
+		Owner:       values[seleneMarkerOwnerKey],
+		Version:     values[seleneMarkerVersionKey],
+		InstalledAt: values[seleneMarkerInstalledAtKey],
+	}
+	switch {
+	case corrupt || nameCount != 1:
+		return SeleneMarker{}, SeleneMarkerCorrupt
+	case ownerCount == 0:
+		return marker, SeleneMarkerOld
+	case ownerCount == 1 && ownerExact != "":
+		return marker, SeleneMarkerValid
+	default:
+		return SeleneMarker{}, SeleneMarkerCorrupt
+	}
 }
 
 // WriteSeleneMarker writes the marker atomically: a half-written marker would
 // leave Selene reading an ownership it cannot decide.
+//
+// Invariant of the contract: the marker is rewritten whole, never appended
+// to. Selene's install.sh writes owner=self last, so appending an
+// owner=edition line would leave the first match winning and block nothing.
+// The content is exactly the four contract lines in order, LF-terminated,
+// with no BOM: their gates reject CRLF or a BOM, so our writer must never
+// emit one.
 func WriteSeleneMarker(path string, marker SeleneMarker) error {
-	content := fmt.Sprintf("%s=%s\n%s=%s\n%s=%s\n",
+	content := fmt.Sprintf("%s=%s\n%s=%s\n%s=%s\n%s=%s\n",
 		seleneMarkerNameKey, marker.Name,
-		seleneMarkerOwnerKey, marker.Owner,
 		seleneMarkerVersionKey, marker.Version,
+		seleneMarkerInstalledAtKey, marker.InstalledAt,
+		seleneMarkerOwnerKey, marker.Owner,
 	)
 	dir := filepath.Dir(path)
 	tempName := filepath.Join(dir, SeleneMarkerTempName)
@@ -140,23 +278,53 @@ func WriteSeleneMarker(path string, marker SeleneMarker) error {
 	return nil
 }
 
-// SeleneMarkerFor composes the marker apply writes.
+// SeleneMarkerFor composes the marker apply writes. The state decides where
+// the owner comes from, unconditionally: no other source is consulted.
 //
-// A marker that already exists governs its own ownership: applying an edition
-// over a tree that Selene installed must not silently take it back, so an
-// existing marker is preserved even when the setting asks for the other side.
-// The setting only decides when there is no marker yet, and an absent or
-// unrecognized value falls to edition, the conservative posture the contract
-// fixes for a tree nobody declared.
-func SeleneMarkerFor(existing SeleneMarker, exists bool, declaredOwner, version string) SeleneMarker {
-	owner := normalizeSeleneOwner(declaredOwner)
-	if exists {
+//   - valid: the marker governs its own ownership. Applying an edition over a
+//     tree that Selene installed must not silently take it back, so the
+//     existing owner is preserved even when the setting asks for the other
+//     side.
+//   - old: the marker was written by Selene's installer before the owner key
+//     existed, and a tree the shell installed belongs to the shell: self,
+//     regardless of the machine setting. The next apply completes the marker.
+//   - corrupt: corruption authorizes nobody, so edition, regardless of the
+//     machine setting.
+//   - absent: the machine setting decides, and an absent or unrecognized
+//     setting falls to edition, the conservative posture the contract fixes
+//     for a tree nobody declared.
+//
+// installed_at records when the tree was seeded, not the last apply: an
+// existing stamp is preserved (also for an old marker), a marker whose state
+// discards its contents (absent, corrupt) or that never carried the key gets
+// a fresh one. now must be non-nil: the caller owns the clock, and this
+// function stays pure.
+func SeleneMarkerFor(existing SeleneMarker, state SeleneMarkerState, declaredOwner, version string, now func() time.Time) SeleneMarker {
+	var owner string
+	switch state {
+	case SeleneMarkerValid:
 		owner = normalizeSeleneOwner(existing.Owner)
+	case SeleneMarkerOld:
+		owner = SeleneOwnerSelf
+	case SeleneMarkerCorrupt:
+		owner = SeleneOwnerEdition
+	default:
+		owner = normalizeSeleneOwner(declaredOwner)
 	}
 	if owner == "" {
 		owner = SeleneOwnerEdition
 	}
-	return SeleneMarker{Name: "selene", Owner: owner, Version: version}
+	installedAt := existing.InstalledAt
+	if state == SeleneMarkerAbsent || state == SeleneMarkerCorrupt || installedAt == "" {
+		installedAt = seleneStamp(now)
+	}
+	return SeleneMarker{Name: "selene", Owner: owner, Version: version, InstalledAt: installedAt}
+}
+
+// seleneStamp renders the ISO-8601 UTC, second-precision instant the marker's
+// installed_at key carries.
+func seleneStamp(now func() time.Time) string {
+	return now().UTC().Truncate(time.Second).Format(time.RFC3339)
 }
 
 // SeleneSettingsOwner returns the owner declared by a machine settings file.
