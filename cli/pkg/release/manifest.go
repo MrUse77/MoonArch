@@ -26,6 +26,23 @@ type DependencyDecl struct {
 	Constraint string `json:"constraint,omitempty"`
 }
 
+// ComponentDecl declares one component the edition carries inside the
+// artifact: a materialized tree pinned by gitlink. This is deliberately a
+// top-level manifest field, NOT a dependency_decls entry: a component is not
+// an external dependency to probe. An older CLI that saw a component declared
+// in dependency_decls would ignore the additive fields, keep the name, and
+// fail closed probing PATH for it — so the declaration lives where backward
+// compatibility is real (an unknown top-level field is ignored wholesale).
+// The component's existence is guaranteed by the catalog's per-file digests
+// for its path; there is deliberately no aggregate digest.
+type ComponentDecl struct {
+	Name   string `json:"name"`
+	Remote string `json:"remote,omitempty"`
+	Tag    string `json:"tag,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Path   string `json:"path,omitempty"`
+}
+
 // Manifest is the schema-versioned description of a config release artifact.
 // It carries the CLI compatibility range, the declared executable binaries,
 // the declared external dependencies, and the complete managed-target catalog
@@ -35,6 +52,7 @@ type Manifest struct {
 	CLICompatRange  string           `json:"cli_compat_range"`
 	Binaries        []string         `json:"binaries"`
 	DependencyDecls []DependencyDecl `json:"dependency_decls,omitempty"`
+	Components      []ComponentDecl  `json:"components,omitempty"`
 	Catalog         []CatalogEntry   `json:"catalog"`
 }
 
