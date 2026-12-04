@@ -15,10 +15,15 @@ import (
 type JournalPhase string
 
 const (
-	JournalOpStart        JournalPhase = "op-start"
-	JournalPrepared       JournalPhase = "prepared"
-	JournalCommitting     JournalPhase = "committing"
-	JournalMutated        JournalPhase = "mutated"
+	JournalOpStart    JournalPhase = "op-start"
+	JournalPrepared   JournalPhase = "prepared"
+	JournalCommitting JournalPhase = "committing"
+	JournalMutated    JournalPhase = "mutated"
+	// JournalKept records one user-declared kept exception of an apply: the
+	// payload is the kept destination, the record names the run and the
+	// edition tag/digest. Kept targets are never mutated; the event is the
+	// audited declaration that this run left them as they are.
+	JournalKept           JournalPhase = "kept"
 	JournalCommitted      JournalPhase = "committed"
 	JournalStateFinalized JournalPhase = "state-finalized"
 	JournalOpEnd          JournalPhase = "op-end"
@@ -34,7 +39,8 @@ const (
 )
 
 // JournalRecord is one NDJSON line. Payload carries per-target detail for
-// mutated/committed records (the target path).
+// mutated/kept records (the destination path) and the inventory path for
+// prepared/committed records.
 type JournalRecord struct {
 	OpID    string       `json:"op_id"`
 	Phase   JournalPhase `json:"phase"`
@@ -49,14 +55,16 @@ type JournalRecord struct {
 // op-end. state-finalized may follow committing directly (a zero-target op)
 // but otherwise every mutation must land before committed, and committed is
 // required before state-finalized. Once committed is seen, mutated may not
-// reappear: mutation records are written during Prepare, strictly before the
-// per-target committed records.
+// reappear. Kept records stream alongside mutated records after committing
+// (and only before committed): a kept exception exists only for a run that
+// reached the commit point.
 var journalNext = map[JournalPhase][]JournalPhase{
 	"":                    {JournalOpStart},
 	JournalOpStart:        {JournalPrepared},
 	JournalPrepared:       {JournalCommitting},
-	JournalCommitting:     {JournalMutated, JournalCommitted, JournalStateFinalized},
-	JournalMutated:        {JournalMutated, JournalCommitted},
+	JournalCommitting:     {JournalMutated, JournalKept, JournalCommitted, JournalStateFinalized},
+	JournalMutated:        {JournalMutated, JournalKept, JournalCommitted},
+	JournalKept:           {JournalKept, JournalCommitted},
 	JournalCommitted:      {JournalCommitted, JournalStateFinalized},
 	JournalStateFinalized: {JournalOpEnd},
 	JournalOpEnd:          {JournalOpStart},
