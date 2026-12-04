@@ -64,20 +64,81 @@ validación es **incondicional**: la decisión no cuelga de otra fuente.
    escribió su instalador**, y su `update.sh` lo lee como `self`. Si lo
    tratáramos como corrupto, habría una ventana en la que las dos partes
    discrepan del mismo archivo. El `settings.toml` **no** lo pisa, y el
-   próximo apply **completa** el marcador con `owner=self` conservando el
-   `installed_at` sembrado.
+   apply de MoonArch **se niega** a escribir sobre el árbol (ver «La negativa
+   de `apply` y `rollback`»): un viejo resuelve a `self`, así que nadie lo
+   «completa» — el árbol queda como lo escribió su instalador.
 4. **Marcador corrupto = `edition` siempre, ignorando `settings.toml`**, con
    un aviso en la salida de que el marcador no se pudo interpretar y que el
-   próximo apply lo reescribe. Corrupto es sólo lo que de verdad no se puede
-   interpretar: no es un archivo regular, falta `name=selene`, `owner`
-   duplicada, una clave desconocida (no es la forma acordada), o una línea
-   `owner` que no parsea como `owner=<valor>` (vacía, con espacio o tab antes
-   del `=`, en mayúsculas, con prefijo, con `=` en el valor, con bytes no
-   ASCII). La corrupción se convierte en `edition`, nunca en dueñez.
+   próximo apply lo reescribe. Corrupto es sólo lo que no se puede
+   interpretar:
+   - no es un archivo regular (un symlink tampoco lo es: se lee sin seguir
+     enlaces, así que uno que apunta a un `owner=self` válido es corrupción
+     y no hereda esa dueñez, y uno roto es corrupción, no ausencia);
+   - falta `name=selene`;
+   - `owner` duplicada (y `name` duplicado, por la misma razón);
+   - una línea `owner=<valor>` que no parsea como exactamente `owner=self` u
+     `owner=edition` (vacía, con espacio o tab antes del `=`, en mayúsculas,
+     con prefijo `x`, con tab después del valor, con `=` en el valor, con
+     bytes no ASCII);
+   - **endurecimiento**: una línea cuya clave **contenga `owner` sin ser
+     exactamente `owner`**, comparando sin distinguir mayúsculas. Eso ataja
+     `xowner=`, `OWNER=`, `ownerfoo=` y `owner =` sin cerrar el formato.
 
-Consecuencia declarada del estado 3: un árbol `self` que además gestiona
-MoonArch va a **mostrar drift** en el próximo apply cuando Selene se
-actualice sola — es divergencia reportada, no un error.
+   **Todo lo demás se ignora**: `version`, `installed_at` y cualquier clave
+   futura que no conozcamos, siempre que no dupliquen una clave conocida.
+   La asimetría es deliberada: su validador sólo mira las líneas que
+   contienen `owner` y exige `name=selene`, así que una quinta clave como
+   `updated_at=` les pasa sin problema. Si ellos extienden el formato, ellos
+   siguen leyendo bien y, si nosotros corrieramos a corrupto, **todos
+   nuestros árboles pasarían a `edition` en masa**. Por eso toleramos lo que
+   no conocemos: cualquiera de las dos partes puede extender el formato sin
+   romper al otro. La corrupción se convierte en `edition`, nunca en dueñez.
+
+   **Regla para claves futuras: ninguna puede contener la palabra `owner`**
+   — ni como prefijo, sufijo ni en el medio: `owner_prev` u `owner_backup`
+   no pueden existir; `updated_at` o `seeded_by` sí. La razón es que las dos
+   partes miran distinto: nosotros miramos la **clave** (nuestro
+   endurecimiento ya trata toda clave que contenga `owner` sin ser
+   exactamente `owner` como corrupción), y los mantenedores de Selene miran
+   la **línea entera** — cualquier línea que contenga `owner` en cualquier
+   posición les resulta corrupta, aunque para nosotros fuera una clave
+   desconocida. Una clave futura con `owner` adentro sería ignorada por
+   nosotros y corrupta para ellos: exactamente la ventana de discrepancia
+   que este contrato quiere cerrar.
+
+Terminología fija, compartida por los dos repos, el código, los tests y
+`config status`: **`absent` · `old` · `corrupt` · `edition` · `self`**. Los
+primeros tres nombran los estados del lector; un marcador válido porta
+`edition` o `self`.
+
+## La negativa de `apply` y `rollback`
+
+El `apply` (y el `rollback`) de MoonArch **se niegan a escribir sobre un
+árbol cuyo marcador resuelve a `self`** — un marcador válido con
+`owner=self` o un marcador viejo sin `owner`, que también resuelve a `self`.
+La edición es un conjunto inmutable: aplicarla sobre un árbol que Selene
+actualiza por su cuenta mezclaría épocas, y el estado terminaría declarando
+una edición que la máquina no tiene — la misma devolución que el propio
+`install.sh` de Selene se niega a hacer sin `--force`.
+
+La negativa ocurre **antes de mutar nada**: sin transacción, sin operación
+en el journal, sin escritura de estado, sin tocar un byte del árbol. **No
+hay flag de override en 1.0.** Las dos salidas son:
+
+1. correr el `install.sh --force` de Selene para entregarle el árbol a la
+   edición;
+2. borrar el archivo del marcador.
+
+**MoonArch no tiene un `--force` equivalente.** Los marcadores `absent`,
+`corrupt` y `edition` siguen como hoy: la corrupción degrada a `edition`
+con un aviso, y un marcador que no se puede leer no es negativa — es
+indistinguible de un árbol sin dueño declarado, y el escritor del marcador
+reporta lo que no pudo leer después del commit.
+
+`config status` reporta la dueñez de cada árbol (`absent|old|corrupt|edition|self`)
+como un campo más junto a `declared`/`present`/`observed`, en JSON y en
+texto, y nunca falla por eso: sin eso, un usuario no puede ver por qué el
+apply se niega.
 
 Además:
 

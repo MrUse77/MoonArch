@@ -120,6 +120,7 @@ type configComponentStatus struct {
 	Declared   *configComponentDeclared `json:"declared"`
 	Present    bool                     `json:"present"`
 	Observed   string                   `json:"observed,omitempty"`
+	Ownership  string                   `json:"ownership,omitempty"`
 	Divergence string                   `json:"divergence,omitempty"`
 	Note       string                   `json:"note,omitempty"`
 }
@@ -957,6 +958,43 @@ func retainedArtifactError(path string, cause error) error {
 	return fmt.Errorf("%w: retained artifact entry %q: %v", release.ErrArtifactRejected, path, cause)
 }
 
+// refuseSelfOwnedComponentTrees reports an error for the first declared
+// component tree whose ownership marker resolves to self — a valid
+// owner=self marker or an old marker without an owner line, which resolves
+// to self because Selene's installer wrote it. The edition is an immutable
+// set: applying it over a tree Selene updates on its own would mix epochs,
+// and the state would then declare an edition the machine does not have, the
+// same take-back Selene's own install.sh refuses without --force.
+//
+// It must run before anything is mutated — before the transaction, before
+// the first journal op, before any state write — so a refusal leaves the
+// machine exactly as it was. There is no override flag in 1.0: the two
+// recoveries are handing the tree to the edition with Selene's
+// install.sh --force, or removing the marker file.
+//
+// A marker that cannot be read is not a refusal: an unreadable marker is
+// indistinguishable from an unowned one, corruption degrades to edition, and
+// the marker writer reports what it could not read after the commit.
+func refuseSelfOwnedComponentTrees(home string, manifest release.Manifest) error {
+	for _, decl := range manifest.Components {
+		if decl.Path == "" || len(release.MachineLocalWriteTargets(decl.Path)) == 0 {
+			continue
+		}
+		treeRel := strings.TrimPrefix(filepath.ToSlash(decl.Path), "home/")
+		tree := filepath.Join(home, filepath.FromSlash(treeRel))
+		markerPath := filepath.Join(tree, release.SeleneMarkerName)
+		marker, state, err := release.ReadSeleneMarker(markerPath)
+		if err != nil {
+			continue
+		}
+		switch release.SeleneMarkerOwnership(state, marker) {
+		case release.SeleneOwnerSelf, release.SeleneOwnershipOld:
+			return fmt.Errorf("refusing to write over shell tree %q: its ownership marker resolves to owner=self, so Selene owns this tree; run Selene's install.sh --force to hand the tree to the edition, or remove the marker file %q", tree, markerPath)
+		}
+	}
+	return nil
+}
+
 func checkConfigPreflight(configPlan plan.InstallationPlan, reader plan.StateReader, candidate release.Identity, presented string, unverifiable map[string]struct{}) (configPreflightResult, error) {
 	if reader == nil {
 		return configPreflightResult{}, errors.New("config preflight state reader is unavailable")
@@ -1358,6 +1396,11 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 	if err != nil {
 		return err
 	}
+	// The manifest is known and nothing has been mutated yet: refuse to write
+	// over a tree the machine says Selene owns before any journal op runs.
+	if err := refuseSelfOwnedComponentTrees(r.deps.paths.home, artifact.Manifest); err != nil {
+		return err
+	}
 
 	readState := r.deps.readState
 	if readState == nil {
@@ -1589,6 +1632,12 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 	if err := verifyRetainedArtifact(artifactRoot, manifest); err != nil {
 		return err
 	}
+	// The retained manifest is known and nothing has been mutated yet: the
+	// same refusal apply has, because restoring an earlier edition over a
+	// self-owned tree is the same take-back.
+	if err := refuseSelfOwnedComponentTrees(r.deps.paths.home, manifest); err != nil {
+		return err
+	}
 	checkCompatibility := r.deps.checkCompatibility
 	if checkCompatibility == nil {
 		checkCompatibility = release.CheckCompatibility
@@ -1688,6 +1737,12 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 // (spec odd/tasks/component-declaration-1.0.md, S3), and an optional leading
 // v on either side is not a version difference.
 //
+// Each component also reports its tree's ownership, in the fixed five-value
+// vocabulary the contract uses — absent, old, corrupt, edition, self — so a
+// user can see why apply refuses to write over a tree. Old resolves to self,
+// but status reports it as old: that is the fact on disk, and it is the
+// reason a refusal may name.
+//
 // The section is best-effort: a diagnostic command must not fail on retained
 // metadata or on unreadable files, so any manifest, stat, or read failure
 // degrades into an omitted section or an explicit note while the rest of the
@@ -1742,6 +1797,15 @@ func declaredConfigComponents(deps configRuntimeDependencies, state *release.Sta
 		default:
 			component.Note = fmt.Sprintf("component presence unknown: stat failed: %v", statErr)
 		}
+		ownership, note := componentTreeOwnership(treeDir, statErr == nil && treeInfo.IsDir())
+		component.Ownership = ownership
+		if note != "" {
+			if component.Note == "" {
+				component.Note = note
+			} else {
+				component.Note = component.Note + "; " + note
+			}
+		}
 		if component.Observed != "" && decl.Tag != "" &&
 			strings.TrimPrefix(decl.Tag, "v") != strings.TrimPrefix(component.Observed, "v") {
 			component.Divergence = fmt.Sprintf("declared tag %s does not match observed version %s", decl.Tag, component.Observed)
@@ -1749,6 +1813,23 @@ func declaredConfigComponents(deps configRuntimeDependencies, state *release.Sta
 		components = append(components, component)
 	}
 	return components
+}
+
+// componentTreeOwnership reads the tree's ownership marker and maps it to the
+// five-value vocabulary. treePresent false (tree absent, or the declared path
+// is not a tree) means there is no marker to read: absent, in the same
+// vocabulary — nothing is assumed about a tree nobody declared. A marker that
+// cannot be read reports no ownership and a note, never an error.
+func componentTreeOwnership(treeDir string, treePresent bool) (ownership, note string) {
+	if !treePresent {
+		return release.SeleneOwnershipAbsent, ""
+	}
+	markerPath := filepath.Join(treeDir, release.SeleneMarkerName)
+	marker, state, err := release.ReadSeleneMarker(markerPath)
+	if err != nil {
+		return "", fmt.Sprintf("ownership marker unreadable: %v", err)
+	}
+	return release.SeleneMarkerOwnership(state, marker), ""
 }
 
 func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatusRequest) error {
@@ -1842,20 +1923,27 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 				declared += " (" + component.Declared.Commit + ")"
 			}
 		}
+		// Ownership is one more fact next to declared/present/observed: the
+		// same five-value vocabulary the refusal error speaks in, so a user
+		// can see why apply refuses before running it.
+		presented := ""
+		if component.Ownership != "" {
+			presented = " / ownership " + component.Ownership
+		}
 		switch {
 		case !component.Present && component.Note != "":
-			fmt.Fprintf(out, "component %s: declared %s / presence unknown (%s)\n",
-				component.Name, declared, component.Note)
+			fmt.Fprintf(out, "component %s: declared %s / presence unknown (%s)%s\n",
+				component.Name, declared, component.Note, presented)
 		case !component.Present:
-			fmt.Fprintf(out, "component %s: declared %s / not present\n", component.Name, declared)
+			fmt.Fprintf(out, "component %s: declared %s / not present%s\n", component.Name, declared, presented)
 		case component.Note != "":
-			fmt.Fprintf(out, "component %s: declared %s / observed unavailable (%s)\n",
-				component.Name, declared, component.Note)
+			fmt.Fprintf(out, "component %s: declared %s / observed unavailable (%s)%s\n",
+				component.Name, declared, component.Note, presented)
 		case component.Divergence != "":
-			fmt.Fprintf(out, "component %s: declared %s / observed %s (divergence: %s)\n",
-				component.Name, declared, component.Observed, component.Divergence)
+			fmt.Fprintf(out, "component %s: declared %s / observed %s (divergence: %s)%s\n",
+				component.Name, declared, component.Observed, component.Divergence, presented)
 		default:
-			fmt.Fprintf(out, "component %s: declared %s / observed %s\n", component.Name, declared, component.Observed)
+			fmt.Fprintf(out, "component %s: declared %s / observed %s%s\n", component.Name, declared, component.Observed, presented)
 		}
 	}
 	return nil
