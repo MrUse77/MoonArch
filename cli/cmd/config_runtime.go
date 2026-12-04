@@ -99,15 +99,40 @@ type configPreflightResult struct {
 	Token        string
 }
 
+// configComponentDeclared is what the applied edition declared for one
+// component: the tag and commit pinned in the release manifest.
+type configComponentDeclared struct {
+	Tag    string `json:"tag"`
+	Commit string `json:"commit,omitempty"`
+}
+
+// configComponentStatus reports one declared component as two separate facts:
+// what the edition declared (declared) and what the machine's tree actually
+// contains (observed, from the tree's VERSION file). The declaration of the
+// component and the ownership of its tree are distinct facts and are reported
+// separately (spec odd/tasks/component-declaration-1.0.md, S3/S5). Divergence
+// between declared and observed is reported, never treated as an error: the
+// component's tag may legitimately run ahead of or behind the edition's pin.
+type configComponentStatus struct {
+	Name       string                   `json:"name"`
+	Path       string                   `json:"path"`
+	Declared   *configComponentDeclared `json:"declared"`
+	Present    bool                     `json:"present"`
+	Observed   string                   `json:"observed,omitempty"`
+	Divergence string                   `json:"divergence,omitempty"`
+	Note       string                   `json:"note,omitempty"`
+}
+
 type configStatusReport struct {
-	Current        string   `json:"current"`
-	CurrentDigest  string   `json:"current_digest,omitempty"`
-	Previous       string   `json:"previous,omitempty"`
-	PreviousDigest string   `json:"previous_digest,omitempty"`
-	RetentionCount int      `json:"retention_count"`
-	OrphanCount    int      `json:"orphan_count"`
-	Journal        string   `json:"journal"`
-	UserOwned      []string `json:"user_owned"`
+	Current        string                  `json:"current"`
+	CurrentDigest  string                  `json:"current_digest,omitempty"`
+	Previous       string                  `json:"previous,omitempty"`
+	PreviousDigest string                  `json:"previous_digest,omitempty"`
+	RetentionCount int                     `json:"retention_count"`
+	OrphanCount    int                     `json:"orphan_count"`
+	Journal        string                  `json:"journal"`
+	UserOwned      []string                `json:"user_owned"`
+	Components     []configComponentStatus `json:"components,omitempty"`
 }
 
 type configDiscoverer struct {
@@ -1566,6 +1591,81 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 	return nil
 }
 
+// declaredConfigComponents reports each component the applied edition declared
+// in its release manifest (top-level components entries carrying an
+// artifact-relative path) as two separate facts: what the edition declared
+// (tag and commit of the gitlink) and what the machine's tree actually
+// contains (the tree's VERSION file). Presence follows the tree directory,
+// not the VERSION file: not present means the tree is absent, and no version
+// is invented from a missing file. Divergence between the declared tag and
+// the observed version is reported, never returned as an error: the
+// component's tag may legitimately run ahead of or behind the edition's pin
+// (spec odd/tasks/component-declaration-1.0.md, S3), and an optional leading
+// v on either side is not a version difference.
+//
+// The section is best-effort: a diagnostic command must not fail on retained
+// metadata or on unreadable files, so any manifest, stat, or read failure
+// degrades into an omitted section or an explicit note while the rest of the
+// status report stands. Status never returns an error because of components.
+func declaredConfigComponents(deps configRuntimeDependencies, state *release.State) []configComponentStatus {
+	if state == nil || state.Current == nil || state.Current.Digest == "" {
+		return nil
+	}
+	readManifest := deps.readManifest
+	if readManifest == nil {
+		readManifest = readConfigManifest
+	}
+	manifest, err := readManifest(filepath.Join(deps.paths.artifacts, state.Current.Digest, release.ManifestFilename))
+	if err != nil {
+		return nil
+	}
+	var components []configComponentStatus
+	for _, decl := range manifest.Components {
+		if decl.Path == "" {
+			continue
+		}
+		// decl.Path is artifact-relative; on the machine the tree lives
+		// directly under the user's home (same mapping as the planner).
+		treeRel := strings.TrimPrefix(decl.Path, "home/")
+		if treeRel == decl.Path {
+			continue
+		}
+		treeDir := filepath.Join(deps.paths.home, filepath.FromSlash(treeRel))
+		component := configComponentStatus{
+			Name:     decl.Name,
+			Path:     decl.Path,
+			Declared: &configComponentDeclared{Tag: decl.Tag, Commit: decl.Commit},
+		}
+		// Presence follows the tree directory, not the VERSION file.
+		treeInfo, statErr := os.Stat(treeDir)
+		switch {
+		case statErr == nil && treeInfo.IsDir():
+			component.Present = true
+			if data, readErr := os.ReadFile(filepath.Join(treeDir, "VERSION")); readErr == nil {
+				component.Observed = strings.TrimSpace(string(data))
+			} else if !errors.Is(readErr, os.ErrNotExist) {
+				// Any read failure (a directory named VERSION, permission
+				// denied, a symlink loop) degrades to an absent observed
+				// version with an explicit motive, never an error.
+				component.Note = fmt.Sprintf("VERSION unreadable: %v", readErr)
+			}
+		case statErr == nil:
+			// The declared path exists but is not a tree.
+			component.Note = "component path is not a directory"
+		case errors.Is(statErr, os.ErrNotExist):
+			// Tree absent: not present, no observed, no version invented.
+		default:
+			component.Note = fmt.Sprintf("component presence unknown: stat failed: %v", statErr)
+		}
+		if component.Observed != "" && decl.Tag != "" &&
+			strings.TrimPrefix(decl.Tag, "v") != strings.TrimPrefix(component.Observed, "v") {
+			component.Divergence = fmt.Sprintf("declared tag %s does not match observed version %s", decl.Tag, component.Observed)
+		}
+		components = append(components, component)
+	}
+	return components
+}
+
 func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatusRequest) error {
 	if r.deps.initErr != nil {
 		return r.deps.initErr
@@ -1613,12 +1713,14 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 	if err != nil {
 		return err
 	}
+	components := declaredConfigComponents(r.deps, state)
 	report := configStatusReport{
 		Current:        "legacy/unknown",
 		RetentionCount: retained,
 		OrphanCount:    orphans,
 		Journal:        journalState,
 		UserOwned:      release.UserOwnedDisplayPaths(),
+		Components:     components,
 	}
 	if state.Current != nil {
 		report.Current = state.Current.Tag
@@ -1646,6 +1748,30 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 	fmt.Fprintf(out, "journal: %s\n", report.Journal)
 	for _, owned := range report.UserOwned {
 		fmt.Fprintf(out, "user-owned: %s\n", owned)
+	}
+	for _, component := range report.Components {
+		declared := "undeclared"
+		if component.Declared != nil && component.Declared.Tag != "" {
+			declared = component.Declared.Tag
+			if component.Declared.Commit != "" {
+				declared += " (" + component.Declared.Commit + ")"
+			}
+		}
+		switch {
+		case !component.Present && component.Note != "":
+			fmt.Fprintf(out, "component %s: declared %s / presence unknown (%s)\n",
+				component.Name, declared, component.Note)
+		case !component.Present:
+			fmt.Fprintf(out, "component %s: declared %s / not present\n", component.Name, declared)
+		case component.Note != "":
+			fmt.Fprintf(out, "component %s: declared %s / observed unavailable (%s)\n",
+				component.Name, declared, component.Note)
+		case component.Divergence != "":
+			fmt.Fprintf(out, "component %s: declared %s / observed %s (divergence: %s)\n",
+				component.Name, declared, component.Observed, component.Divergence)
+		default:
+			fmt.Fprintf(out, "component %s: declared %s / observed %s\n", component.Name, declared, component.Observed)
+		}
 	}
 	return nil
 }

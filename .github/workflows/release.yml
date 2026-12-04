@@ -135,6 +135,16 @@ jobs:
         run: |
           payload="$RUNNER_TEMP/config-payload"
           mkdir -p "$payload" dist
+          # The component declaration comes from the Selene gitlink of the
+          # checked-out tree, so it is captured before the payload copy and the
+          # prune sweep the submodule's .git metadata. --exact-match fails the
+          # build when the gitlink is not exactly on a tag: a declared tag must
+          # be a tag, not a describe approximation (the gitlink commit is
+          # captured directly with rev-parse).
+          selene_src="home/.config/quickshell/selene"
+          selene_commit="$(git -C "$selene_src" rev-parse HEAD)"
+          selene_tag="$(git -C "$selene_src" describe --tags --exact-match HEAD)"
+          selene_remote="$(git -C "$selene_src" config --get remote.origin.url)"
           cp -a home assets "$payload/"
           # Prune the Selene submodule scaffolding BEFORE the manifest catalog
           # is built (below): the CLI's manifestDeclaresRoot rejects any source
@@ -142,7 +152,8 @@ jobs:
           # The .git sweep lives inside the script.
           bash scripts/prune-payload.sh "$payload"
           rm -f "$payload/home/.local/share/moonarch/themes/current"
-          PAYLOAD="$payload" python3 - <<'PY'
+          PAYLOAD="$payload" SELENE_DECL_TAG="$selene_tag" SELENE_DECL_COMMIT="$selene_commit" \
+            SELENE_DECL_REMOTE="$selene_remote" python3 - <<'PY'
           import hashlib, json, os, stat
           from pathlib import Path
 
@@ -165,8 +176,25 @@ jobs:
                               "mode": mode, "kind": kind, "executable": executable})
               if kind == "file" and executable:
                   binaries.append(rel)
+          # The edition declares the shell it carries (name, remote, tag,
+          # commit, artifact-relative path) in the top-level `components`
+          # field, NOT in dependency_decls: a component is not an external
+          # dependency to probe. An older CLI ignores an unknown top-level
+          # field wholesale, but it keeps every dependency_decls entry's name
+          # and fails closed probing PATH for it — declaring the shell there
+          # would break apply on every machine running a published CLI even
+          # though the newer fields are additive. dependency_decls stays empty
+          # for real external dependencies. There is deliberately no aggregate
+          # digest for the component: the catalog already pins every file
+          # under the declared path with a per-file digest, and an aggregate
+          # nobody verifies is worse than no digest at all.
+          components = [{"name": "selene",
+                         "remote": os.environ["SELENE_DECL_REMOTE"],
+                         "tag": os.environ["SELENE_DECL_TAG"],
+                         "commit": os.environ["SELENE_DECL_COMMIT"],
+                         "path": "home/.config/quickshell/selene"}]
           manifest = {"schema_version": "1", "cli_compat_range": ">= v0.3.0",
-                      "binaries": binaries, "dependency_decls": [], "catalog": catalog}
+                      "binaries": binaries, "dependency_decls": [], "components": components, "catalog": catalog}
           (root / "manifest.json").write_text(json.dumps(manifest, sort_keys=True,
                                                         separators=(",", ":")) + "\n")
           PY
