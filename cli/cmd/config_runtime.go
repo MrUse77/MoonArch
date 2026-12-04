@@ -401,6 +401,7 @@ func patchUserOwnedTreeBaseline(baseline configBaseline, inventory *transaction.
 		}
 		artifactRel := filepath.ToSlash(filepath.Join("home", rel))
 		pruned := release.PruneRelPaths(artifactRel)
+		pruned = append(pruned, release.MachineLocalTreePaths(artifactRel)...)
 		if len(pruned) == 0 {
 			continue
 		}
@@ -1642,6 +1643,7 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 	if err := r.deps.cache.Retain(versionIdentity(next.Current), versionIdentity(next.Previous)); err != nil {
 		return err
 	}
+	r.writeMachineLocalSidecars(out, manifest)
 	fmt.Fprintf(out, "rolled back to %s (%s) offline\n", candidate.Tag, candidate.Digest)
 	return nil
 }

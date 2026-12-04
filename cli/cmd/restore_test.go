@@ -9,6 +9,7 @@ import (
 
 	"github.com/MrUse77/dots-cli/pkg/installer/plan"
 	"github.com/MrUse77/dots-cli/pkg/installer/transaction"
+	"github.com/MrUse77/dots-cli/pkg/release"
 )
 
 func mustWriteFile(t *testing.T, path string, data []byte) {
@@ -104,6 +105,42 @@ func TestListBackupRuns_EmptyRoot(t *testing.T) {
 	}
 	if len(runs) != 0 {
 		t.Errorf("len(runs) = %d, want 0", len(runs))
+	}
+}
+
+// The installed identity of a tree carrying the machine-local ownership
+// marker was recorded while skipping the marker. The candidate reader has to
+// skip it too, or restore reports the machine's own bookkeeping as a
+// user modification it is about to overwrite.
+func TestRestoreCandidatesSkipsMachineLocalMarker(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), ".config", "quickshell", "selene")
+	mustWriteFile(t, filepath.Join(dest, "shell.qml"), []byte("qml-bytes"))
+	mustWriteFile(t, filepath.Join(dest, release.SeleneMarkerName), []byte("name=selene\nowner=edition\nversion=v0.1.0\n"))
+
+	installed, err := plan.ReadPreStateExcluding(dest, map[string]struct{}{release.SeleneMarkerName: {}})
+	if err != nil {
+		t.Fatalf("read installed identity: %v", err)
+	}
+	inv := &transaction.Inventory{Entries: []transaction.InventoryEntry{{
+		Target: plan.Target{
+			Destination: dest,
+			Kind:        plan.CopyTree,
+			PreState:    plan.PreState{Type: plan.StateDirectory, Mode: installed.Mode},
+			Prune:       []string{release.SeleneMarkerName},
+		},
+		InstalledDigest: installed.Digest,
+		State:           transaction.EntryMutated,
+	}}}
+
+	cands, err := restoreCandidates(inv)
+	if err != nil {
+		t.Fatalf("restoreCandidates() error = %v", err)
+	}
+	if len(cands) != 1 {
+		t.Fatalf("len(cands) = %d, want 1", len(cands))
+	}
+	if cands[0].Modified {
+		t.Errorf("marker-carrying tree reported as user-modified")
 	}
 }
 
