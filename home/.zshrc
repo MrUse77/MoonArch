@@ -195,3 +195,9 @@ fi
 if ! ssh-add -l > /dev/null 2>&1; then
 	ssh-add -t 8h ~/.ssh/id_ed25519 2>/dev/null
 fi
+
+# --- ESCAPE LOCAL ---
+# Archivo propio de esta máquina. La edición lo declara user-owned y nunca lo
+# gestiona, así que lo que agregues acá —bloques de instaladores de terceros,
+# alias, rutas— no puede convertirse en drift ni perderse en una actualización.
+[[ -f "$HOME/.zshrc.local" ]] && source "$HOME/.zshrc.local"

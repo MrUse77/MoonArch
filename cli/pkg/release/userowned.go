@@ -18,6 +18,10 @@ import (
 var userOwnedArtifactPaths = []string{
 	"home/.config/moonarch/settings.toml",
 	"home/.config/quickshell/selene/shell.json",
+	// The local shell escape file. The edition never manages it, so a
+	// third-party installer block dropped there cannot become drift of a
+	// managed target.
+	"home/.zshrc.local",
 }
 
 // UserOwnedArtifactPaths returns the artifact-relative user-owned paths. The
