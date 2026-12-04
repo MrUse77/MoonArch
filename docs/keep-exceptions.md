@@ -64,3 +64,9 @@ queda sin la copia de las excepciones; el estado y la mutación quedan
 correctos, solo falta esa copia en `status`. La orden inversa haría que una
 recuperación de tail no-committeado viera entradas de estado desconocido y
 fallara cerrado, así que no hay atajo.
+
+Consecuencia para `config status`: tras ese crash, la excepción mantenida
+no aparece en `status` (ni en texto ni en `--json`, campo
+`kept_exceptions`) hasta el próximo apply, aunque el journal del run
+sigue registrándola y puede auditarse allí. Es una ventana de lectura, no
+de estado: la edición y la mutación ya aplicadas quedan correctas.
