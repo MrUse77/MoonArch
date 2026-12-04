@@ -27,7 +27,7 @@ lee sólo Selene**: su `install.sh` lo escribe con `owner=self` al final y su
 `update.sh` lo lee antes de actualizar. La forma acordada es de **exactamente
 cuatro líneas** con `\n`, sin BOM y **una sola** `owner=`:
 
-```
+```text
 name=selene
 version=<tag que sembraste>
 installed_at=<ISO-8601 UTC, precisión de segundo>
