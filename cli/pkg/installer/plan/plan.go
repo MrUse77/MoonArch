@@ -236,6 +236,26 @@ func newInstallationPlanWithRole(runID string, role PlanRole, targets []Target, 
 // ManagedTargets returns a deep copy of the plan's managed targets.
 func (p InstallationPlan) ManagedTargets() []Target { return cloneTargets(p.managedTargets) }
 
+// WithoutManagedTargets returns a plan copy that drops the managed targets
+// whose destinations are in the given set, keeping RunID, Role, options,
+// fingerprint recomputation and external actions intact. The configuration
+// apply uses it to exclude user-declared kept destinations from the executed
+// transaction: a kept target is not mutated, exactly like a destination the
+// plan does not manage. An empty set returns the receiver unchanged.
+func (p InstallationPlan) WithoutManagedTargets(excluded map[string]struct{}) (InstallationPlan, error) {
+	if len(excluded) == 0 {
+		return p, nil
+	}
+	remaining := make([]Target, 0, len(p.managedTargets))
+	for _, tgt := range p.managedTargets {
+		if _, drop := excluded[filepath.Clean(tgt.Destination)]; drop {
+			continue
+		}
+		remaining = append(remaining, tgt)
+	}
+	return newInstallationPlanWithRole(p.RunID, p.Role, remaining, p.externalActions)
+}
+
 // ExternalActions returns a deep copy of the plan's external actions.
 func (p InstallationPlan) ExternalActions() []ExternalAction { return cloneActions(p.externalActions) }
 

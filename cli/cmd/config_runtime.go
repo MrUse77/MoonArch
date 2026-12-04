@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/MrUse77/dots-cli/pkg/installer/plan"
+	"github.com/MrUse77/dots-cli/pkg/installer/report"
 	"github.com/MrUse77/dots-cli/pkg/installer/transaction"
 	"github.com/MrUse77/dots-cli/pkg/release"
 )
@@ -62,6 +63,8 @@ type configRuntimeDependencies struct {
 	writeState         func(*release.State) error
 	recoverJournal     func() error
 	now                func() time.Time
+	// cmd-side kept-inventory writer; a dependency so tests can fail it.
+	persistRunInventory func(string, *transaction.Inventory) error
 }
 
 type configRuntime struct {
@@ -88,6 +91,27 @@ type acquiredConfigArtifact struct {
 type configBaseline map[string]plan.PreState
 
 var errDriftAuthorizationRequired = errors.New("configuration drift requires evidence-bound authorization")
+
+// keptInventoryState marks an inventory entry whose destination the user
+// declared kept with --keep: the transaction never touched it, no backup was
+// taken, and no installed identity is recorded for it. It is deliberately
+// outside the transaction package's own vocabulary: recovery must never
+// reverse a kept target, and the durable kept entries are written only after
+// the journal's committed record, so an uncommitted-tail recovery (the only
+// reader that would otherwise hit an unknown state) never sees one.
+const keptInventoryState = transaction.InventoryEntryState("kept")
+
+// configKeptTargets carries the user-declared kept exceptions of one apply
+// through the mutation flow: the per-target journal event, the post-commit
+// inventory entries, and the durable writer that records them.
+type configKeptTargets struct {
+	targets []plan.Target
+	// persistInventory durably rewrites the run's retained inventory from the
+	// in-memory value. It is also used before any mutation to bootstrap the
+	// recovery boundary of a run whose executed plan has no targets left
+	// (everything kept): such a transaction never writes the file itself.
+	persistInventory func(*transaction.Inventory) error
+}
 
 // unverifiableTreeNote is the note attached to the preflight observation for a
 // user-owned tree whose recorded legacy identity cannot be attributed without
@@ -142,6 +166,45 @@ type configStatusReport struct {
 	Journal        string                  `json:"journal"`
 	UserOwned      []string                `json:"user_owned"`
 	Components     []configComponentStatus `json:"components,omitempty"`
+	KeptExceptions []configKeptException   `json:"kept_exceptions,omitempty"`
+	// set when the kept exceptions degrade to none, never an error.
+	KeptExceptionsNote string `json:"kept_exceptions_note,omitempty"`
+}
+
+// configKeptException is one destination the user declared kept with --keep
+// when the current edition was applied. It is an exception of the applied
+// edition, not a persistent property of the machine: a later apply replaces
+// the whole set.
+type configKeptException struct {
+	Path string `json:"path"`
+}
+
+// keptConfigExceptions reads the kept exceptions of the current edition out
+// of the inventory of the last completed run. They are reported only while
+// that run's provenance matches the current identity: once another edition is
+// applied, the new run's inventory owns the audit trail and the old
+// exceptions stop being reported. A state without a completed run (legacy or
+// unknown) has no auditable exceptions and reports none.
+func keptConfigExceptions(deps configRuntimeDependencies, state *release.State) ([]configKeptException, error) {
+	if state == nil || state.Current == nil || state.LastCompletedRunID == "" || deps.paths.backupRoot == "" {
+		return nil, nil
+	}
+	inventory, err := loadInventory(deps.paths.backupRoot, state.LastCompletedRunID)
+	if err != nil {
+		return nil, err
+	}
+	if inventory.ReleaseProvenance == nil ||
+		inventory.ReleaseProvenance.Tag != state.Current.Tag ||
+		inventory.ReleaseProvenance.Digest != state.Current.Digest {
+		return nil, nil
+	}
+	var kept []configKeptException
+	for _, entry := range inventory.Entries {
+		if entry.State == keptInventoryState {
+			kept = append(kept, configKeptException{Path: entry.Target.Destination})
+		}
+	}
+	return kept, nil
 }
 
 type configDiscoverer struct {
@@ -170,6 +233,8 @@ type configMutationDependencies struct {
 	now         func() time.Time
 	cliVersion  string
 	cliCommit   string
+	kept        *configKeptTargets
+	out         io.Writer
 }
 
 type configRecoveryDependencies struct {
@@ -676,6 +741,13 @@ func baselineFromInventory(inventory *transaction.Inventory) (configBaseline, er
 		if entry.Target.Kind == plan.Remove {
 			continue
 		}
+		// A kept exception records no installed identity — the destination
+		// was never mutated — so it cannot seed a baseline. The next run
+		// resolves it to absent and the preflight sees the real file as
+		// drift again, exactly the per-apply, non-sticky semantics.
+		if entry.State == keptInventoryState {
+			continue
+		}
 		if entry.State != transaction.EntryMutated || entry.InstalledDigest == "" {
 			return nil, fmt.Errorf("baseline inventory target %q lacks a completed installed identity", entry.Target.Destination)
 		}
@@ -1006,6 +1078,98 @@ func refuseSelfOwnedComponentTrees(home string, manifest release.Manifest) error
 	return nil
 }
 
+// resolveKeptTargets maps the --keep values of one apply onto the plan's
+// managed destinations. A path is accepted only when it resolves — with a
+// leading ~ expanded to the destination home — to an exact destination the
+// plan manages; anything else is refused by name. There is no wildcard and
+// no implicit form: the exception exists only where the user declared it.
+func resolveKeptTargets(paths []string, configPlan plan.InstallationPlan, home string) ([]plan.Target, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	managed := make(map[string]plan.Target, len(paths))
+	for _, tgt := range configPlan.ManagedTargets() {
+		managed[filepath.Clean(tgt.Destination)] = tgt
+	}
+	kept := make([]plan.Target, 0, len(paths))
+	seen := make(map[string]struct{}, len(paths))
+	for _, raw := range paths {
+		candidate := expandHomePath(raw, home)
+		tgt, ok := managed[candidate]
+		if !ok {
+			return nil, fmt.Errorf("cannot keep %q: it is not a destination this edition manages", raw)
+		}
+		if _, duplicate := seen[candidate]; duplicate {
+			continue
+		}
+		seen[candidate] = struct{}{}
+		kept = append(kept, tgt)
+	}
+	return kept, nil
+}
+
+// expandHomePath expands a leading ~ (bare or followed by a separator) to
+// home and cleans the result; every other value is cleaned as-is.
+func expandHomePath(raw, home string) string {
+	if raw == "~" {
+		return filepath.Clean(home)
+	}
+	if rest, ok := strings.CutPrefix(raw, "~/"); ok {
+		return filepath.Clean(filepath.Join(home, rest))
+	}
+	return filepath.Clean(raw)
+}
+
+// persistRunInventory durably rewrites the retained inventory of one run from
+// the cmd side. The transaction owns the writes while it runs; the kept
+// exceptions are appended after the commit, when the transaction no longer
+// persists, so apply rewrites the same file with the same atomic
+// temp+fsync+rename discipline it uses.
+func persistRunInventory(runDir string, inv *transaction.Inventory) error {
+	if err := os.MkdirAll(runDir, 0o700); err != nil {
+		return fmt.Errorf("create inventory root: %w", err)
+	}
+	if inv.Path == "" {
+		inv.Path = filepath.Join(runDir, "inventory.json")
+	}
+	data, err := json.MarshalIndent(inv, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal inventory: %w", err)
+	}
+	tmp, err := os.CreateTemp(runDir, ".inventory.json.tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temporary inventory: %w", err)
+	}
+	tmpPath := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("write temporary inventory: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("sync temporary inventory: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("close temporary inventory: %w", err)
+	}
+	if err := os.Rename(tmpPath, inv.Path); err != nil {
+		_ = os.Remove(tmpPath)
+		return fmt.Errorf("rename temporary inventory: %w", err)
+	}
+	dir, err := os.Open(runDir)
+	if err != nil {
+		return fmt.Errorf("open inventory root: %w", err)
+	}
+	defer dir.Close()
+	if err := dir.Sync(); err != nil {
+		return fmt.Errorf("sync inventory root: %w", err)
+	}
+	return nil
+}
+
 func checkConfigPreflight(configPlan plan.InstallationPlan, reader plan.StateReader, candidate release.Identity, presented string, unverifiable map[string]struct{}) (configPreflightResult, error) {
 	if reader == nil {
 		return configPreflightResult{}, errors.New("config preflight state reader is unavailable")
@@ -1131,6 +1295,16 @@ func executeConfigMutation(candidate release.Identity, prior *release.State, run
 		return nil, errors.New("prepared config transaction has no inventory")
 	}
 	inventory.ReleaseProvenance = &transaction.ReleaseProvenance{Tag: candidate.Tag, Digest: candidate.Digest}
+	// A transaction with no managed targets left (everything kept) never
+	// persists the inventory file itself. The journal already declares the
+	// run, so the recovery boundary must exist on disk before the first
+	// uncommitted-tail phase is recorded: a crash from here on has an
+	// inventory to reduce, exactly like any other run.
+	if deps.kept != nil && len(inventory.Entries) == 0 {
+		if err := deps.kept.persistInventory(inventory); err != nil {
+			return nil, fmt.Errorf("persist empty inventory recovery boundary: %w", err)
+		}
+	}
 	if err := appendPhase(release.JournalPrepared, inventory.Path); err != nil {
 		return nil, err
 	}
@@ -1153,8 +1327,40 @@ func executeConfigMutation(candidate release.Identity, prior *release.State, run
 			return nil, joinMutationRollback(err, deps.transaction, deps.theme)
 		}
 	}
+	// The kept exceptions are audited twice, per the spec: in the journal as
+	// an event naming the run, the destination and the edition, and in the
+	// inventory of this run as entries marked kept, never mutated. Both land
+	// after the last possible rollback trigger and the journal records land
+	// before the committed record, so an uncommitted-tail recovery can never
+	// meet a kept inventory entry on disk (it would fail closed on an unknown
+	// state it did not write).
+	if deps.kept != nil {
+		for _, tgt := range deps.kept.targets {
+			if err := appendPhase(release.JournalKept, tgt.Destination); err != nil {
+				// Same rollback joining as the committed append.
+				return nil, joinMutationRollback(err, deps.transaction, deps.theme)
+			}
+		}
+	}
 	if err := appendPhase(release.JournalCommitted, inventory.Path); err != nil {
 		return nil, joinMutationRollback(err, deps.transaction, deps.theme)
+	}
+	if deps.kept != nil && len(deps.kept.targets) > 0 {
+		for _, tgt := range deps.kept.targets {
+			inventory.Entries = append(inventory.Entries, transaction.InventoryEntry{
+				Target:     tgt,
+				Original:   tgt.PreState,
+				BackupPath: tgt.BackupPath,
+				Status:     report.TargetSkipped,
+				State:      keptInventoryState,
+			})
+		}
+		if err := deps.kept.persistInventory(inventory); err != nil {
+			// Best-effort: the committed journal is the authoritative record.
+			if deps.out != nil {
+				fmt.Fprintf(deps.out, "warning: kept inventory not persisted: %v\n", err)
+			}
+		}
 	}
 
 	next := rotatedConfigState(prior, candidate, runID)
@@ -1286,7 +1492,11 @@ func recoverConfigJournal(deps configRecoveryDependencies) error {
 			if err := appendPhase(release.JournalCommitting, nil); err != nil {
 				return err
 			}
-		case release.JournalCommitting, release.JournalMutated:
+		case release.JournalCommitting, release.JournalMutated, release.JournalKept:
+			// A kept-tail crash is still an uncommitted run: the kept
+			// inventory entries are persisted only after the committed record,
+			// so the on-disk inventory here holds no kept state for the
+			// recovery to fail closed on.
 		default:
 			return indeterminateRecoveryError(fmt.Sprintf("unsupported uncommitted tail phase %q", last))
 		}
@@ -1451,6 +1661,39 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 	if err != nil {
 		return err
 	}
+	// The kept exceptions are resolved before anything else can mutate: an
+	// unknown or out-of-home path is refused by name and the run ends there.
+	kept, err := resolveKeptTargets(req.KeepPaths, configPlan, r.deps.paths.home)
+	if err != nil {
+		return err
+	}
+	// The executed plan drops every kept destination, so the transaction
+	// never touches their bytes and the preflight never turns their drift
+	// into an authorization requirement: keeping a target is the user's
+	// declaration, the replacement of --authorize-drift for that one path.
+	execPlan := configPlan
+	var keptTargets *configKeptTargets
+	if len(kept) > 0 {
+		excluded := make(map[string]struct{}, len(kept))
+		for _, tgt := range kept {
+			excluded[filepath.Clean(tgt.Destination)] = struct{}{}
+		}
+		execPlan, err = configPlan.WithoutManagedTargets(excluded)
+		if err != nil {
+			return err
+		}
+		runDir := filepath.Dir(kept[0].BackupPath)
+		persist := r.deps.persistRunInventory
+		if persist == nil {
+			persist = persistRunInventory
+		}
+		keptTargets = &configKeptTargets{
+			targets: kept,
+			persistInventory: func(inv *transaction.Inventory) error {
+				return persist(runDir, inv)
+			},
+		}
+	}
 	prepareTheme := r.deps.prepareTheme
 	if prepareTheme == nil {
 		prepareTheme = func(current string, bundles []string, replacement string) (configThemeMutation, error) {
@@ -1467,14 +1710,14 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 			return transaction.New(configPlan)
 		}
 	}
-	tx := newTransaction(configPlan)
+	tx := newTransaction(execPlan)
 	writeState := r.deps.writeState
 	if writeState == nil {
 		writeState = func(state *release.State) error { return state.WriteAtomic(r.deps.paths.state) }
 	}
 
 	preflight := func() error {
-		result, err := checkConfigPreflight(configPlan, reader, artifact.Identity, req.AuthorizeDrift, unverifiable)
+		result, err := checkConfigPreflight(execPlan, reader, artifact.Identity, req.AuthorizeDrift, unverifiable)
 		if err != nil && len(result.Observations) != 0 {
 			printDriftEvidence(out, result)
 		}
@@ -1495,6 +1738,8 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 		now:         r.deps.now,
 		cliVersion:  r.deps.cliVersion,
 		cliCommit:   r.deps.cliCommit,
+		kept:        keptTargets,
+		out:         out,
 	})
 	if err != nil {
 		return err
@@ -1504,9 +1749,22 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 			return err
 		}
 	}
-	r.writeMachineLocalSidecars(out, artifact.Manifest)
+	r.writeMachineLocalSidecars(out, artifact.Manifest, kept)
 	fmt.Fprintf(out, "applied %s (%s)\n", artifact.Identity.Tag, artifact.Identity.Digest)
 	return nil
+}
+
+// keptCoversPath reports whether a kept destination is the path itself or one
+// of its ancestors: keeping a tree keeps everything under it.
+func keptCoversPath(kept []plan.Target, path string) bool {
+	clean := filepath.Clean(path)
+	for _, target := range kept {
+		destination := filepath.Clean(target.Destination)
+		if clean == destination || strings.HasPrefix(clean, destination+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // writeMachineLocalSidecars records, per machine, what this edition seeded.
@@ -1514,7 +1772,7 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 // managed content is already in place, and a marker this machine could not
 // write is a warning, not a failed apply. A missing marker reads as edition,
 // the conservative default, so the degraded state stays safe.
-func (r *configRuntime) writeMachineLocalSidecars(out io.Writer, manifest release.Manifest) {
+func (r *configRuntime) writeMachineLocalSidecars(out io.Writer, manifest release.Manifest, kept []plan.Target) {
 	warn := func(format string, args ...any) {
 		fmt.Fprintf(out, "warning: ownership marker not written: "+format+"\n", args...)
 	}
@@ -1536,6 +1794,13 @@ func (r *configRuntime) writeMachineLocalSidecars(out io.Writer, manifest releas
 		}
 		relative := strings.TrimPrefix(filepath.ToSlash(component.Path), "home/")
 		root := filepath.Join(r.deps.paths.home, filepath.FromSlash(relative))
+		// A kept tree is the user's: writing the marker would make it declare
+		// an edition it does not carry, which is the same lie the kept
+		// exception exists to avoid. The tree and its ancestors count, because
+		// keeping an ancestor keeps everything under it.
+		if keptCoversPath(kept, root) {
+			continue
+		}
 		info, err := os.Stat(root)
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -1624,6 +1889,15 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 	}
 	if state == nil || !validConfigIdentity(state.Current) || !validConfigIdentity(state.Previous) {
 		return release.ErrNoPreviousIdentity
+	}
+	// Kept exceptions of the last completed run guard the sidecar writer.
+	rollbackKept, keptErr := keptConfigExceptions(r.deps, state)
+	if keptErr != nil {
+		rollbackKept = nil
+	}
+	keptForSidecars := make([]plan.Target, 0, len(rollbackKept))
+	for _, kept := range rollbackKept {
+		keptForSidecars = append(keptForSidecars, plan.Target{Destination: kept.Path})
 	}
 	if r.deps.cache == nil {
 		return errors.New("config artifact cache is unavailable")
@@ -1724,6 +1998,7 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 		now:         r.deps.now,
 		cliVersion:  r.deps.cliVersion,
 		cliCommit:   r.deps.cliCommit,
+		out:         out,
 	})
 	if err != nil {
 		return err
@@ -1731,7 +2006,7 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 	if err := r.deps.cache.Retain(versionIdentity(next.Current), versionIdentity(next.Previous)); err != nil {
 		return err
 	}
-	r.writeMachineLocalSidecars(out, manifest)
+	r.writeMachineLocalSidecars(out, manifest, keptForSidecars)
 	fmt.Fprintf(out, "rolled back to %s (%s) offline\n", candidate.Tag, candidate.Digest)
 	return nil
 }
@@ -1907,13 +2182,21 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 		return err
 	}
 	components := declaredConfigComponents(r.deps, state)
+	keptExceptions, keptErr := keptConfigExceptions(r.deps, state)
+	keptNote := ""
+	if keptErr != nil {
+		// A diagnostic degrades; audit data never fails a read-only command.
+		keptExceptions, keptNote = nil, fmt.Sprintf("kept exceptions unavailable: %v", keptErr)
+	}
 	report := configStatusReport{
-		Current:        "legacy/unknown",
-		RetentionCount: retained,
-		OrphanCount:    orphans,
-		Journal:        journalState,
-		UserOwned:      release.UserOwnedDisplayPaths(),
-		Components:     components,
+		Current:            "legacy/unknown",
+		RetentionCount:     retained,
+		OrphanCount:        orphans,
+		Journal:            journalState,
+		UserOwned:          release.UserOwnedDisplayPaths(),
+		Components:         components,
+		KeptExceptions:     keptExceptions,
+		KeptExceptionsNote: keptNote,
 	}
 	if state.Current != nil {
 		report.Current = state.Current.Tag
@@ -1941,6 +2224,12 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 	fmt.Fprintf(out, "journal: %s\n", report.Journal)
 	for _, owned := range report.UserOwned {
 		fmt.Fprintf(out, "user-owned: %s\n", owned)
+	}
+	for _, kept := range report.KeptExceptions {
+		fmt.Fprintf(out, "kept exception: %s\n", kept.Path)
+	}
+	if report.KeptExceptionsNote != "" {
+		fmt.Fprintf(out, "warning: %s\n", report.KeptExceptionsNote)
 	}
 	for _, component := range report.Components {
 		declared := "undeclared"
