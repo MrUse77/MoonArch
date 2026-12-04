@@ -123,6 +123,13 @@ type configComponentStatus struct {
 	Ownership  string                   `json:"ownership,omitempty"`
 	Divergence string                   `json:"divergence,omitempty"`
 	Note       string                   `json:"note,omitempty"`
+
+	// presenceUnknown records that the tree's stat failed with something
+	// other than not-exist, so neither presence nor ownership was observed.
+	// It is deliberately unexported: the JSON report must not claim an
+	// ownership it could not read, and the text renderer turns it into the
+	// `ownership unknown` wording.
+	presenceUnknown bool
 }
 
 type configStatusReport struct {
@@ -972,9 +979,13 @@ func retainedArtifactError(path string, cause error) error {
 // recoveries are handing the tree to the edition with Selene's
 // install.sh --force, or removing the marker file.
 //
-// A marker that cannot be read is not a refusal: an unreadable marker is
-// indistinguishable from an unowned one, corruption degrades to edition, and
-// the marker writer reports what it could not read after the commit.
+// A marker that cannot be read is a refusal, not an absence: a stat or read
+// error other than not-exist (which ReadSeleneMarker reports as absent) means
+// the ownership cannot be determined, and an unreadable marker is exactly
+// where an owner=self declaration would sit. Proceeding could overwrite a
+// tree Selene owns — the one thing this gate exists to prevent — so the error
+// names the marker and gives the recoveries the unreadable case has: fix the
+// permissions that make it unreadable, or remove the marker file.
 func refuseSelfOwnedComponentTrees(home string, manifest release.Manifest) error {
 	for _, decl := range manifest.Components {
 		if decl.Path == "" || len(release.MachineLocalWriteTargets(decl.Path)) == 0 {
@@ -985,7 +996,7 @@ func refuseSelfOwnedComponentTrees(home string, manifest release.Manifest) error
 		markerPath := filepath.Join(tree, release.SeleneMarkerName)
 		marker, state, err := release.ReadSeleneMarker(markerPath)
 		if err != nil {
-			continue
+			return fmt.Errorf("refusing to write over shell tree %q: its ownership marker %q cannot be read (%v), so the ownership cannot be determined; fix the permissions that make the marker unreadable, or remove the marker file %q", tree, markerPath, err, markerPath)
 		}
 		switch release.SeleneMarkerOwnership(state, marker) {
 		case release.SeleneOwnerSelf, release.SeleneOwnershipOld:
@@ -1778,8 +1789,10 @@ func declaredConfigComponents(deps configRuntimeDependencies, state *release.Sta
 		}
 		// Presence follows the tree directory, not the VERSION file.
 		treeInfo, statErr := os.Stat(treeDir)
+		treePresent := statErr == nil && treeInfo.IsDir()
+		presenceUnknown := statErr != nil && !errors.Is(statErr, os.ErrNotExist)
 		switch {
-		case statErr == nil && treeInfo.IsDir():
+		case treePresent:
 			component.Present = true
 			if data, readErr := os.ReadFile(filepath.Join(treeDir, "VERSION")); readErr == nil {
 				component.Observed = strings.TrimSpace(string(data))
@@ -1797,8 +1810,22 @@ func declaredConfigComponents(deps configRuntimeDependencies, state *release.Sta
 		default:
 			component.Note = fmt.Sprintf("component presence unknown: stat failed: %v", statErr)
 		}
-		ownership, note := componentTreeOwnership(treeDir, statErr == nil && treeInfo.IsDir())
+		var ownership, note string
+		switch {
+		case treePresent:
+			ownership, note = componentTreeOwnership(treeDir, true)
+		case presenceUnknown:
+			// Presence cannot be determined, so the ownership cannot either:
+			// reporting absent would invent the one fact the apply refusal
+			// speaks in. The JSON field stays empty and the text reports
+			// unknown, never an error.
+		default:
+			// No tree (or the declared path is not one): no marker to read,
+			// so the tree's ownership is absent in the same vocabulary.
+			ownership = release.SeleneOwnershipAbsent
+		}
 		component.Ownership = ownership
+		component.presenceUnknown = presenceUnknown
 		if note != "" {
 			if component.Note == "" {
 				component.Note = note
@@ -1925,9 +1952,14 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 		}
 		// Ownership is one more fact next to declared/present/observed: the
 		// same five-value vocabulary the refusal error speaks in, so a user
-		// can see why apply refuses before running it.
+		// can see why apply refuses before running it. When not even the
+		// presence of the tree could be determined, the ownership is unknown,
+		// and that is what the text says instead of claiming a value.
 		presented := ""
-		if component.Ownership != "" {
+		switch {
+		case component.presenceUnknown:
+			presented = " / ownership unknown"
+		case component.Ownership != "":
 			presented = " / ownership " + component.Ownership
 		}
 		switch {
