@@ -51,6 +51,7 @@ type configRuntimeDependencies struct {
 	checkCompatibility func(release.Manifest, string) error
 	dependencyProbe    release.DependencyProbe
 	cliVersion         string
+	cliCommit          string
 	acquireArtifact    func(context.Context, string) (acquiredConfigArtifact, error)
 	readState          func(string) (*release.State, error)
 	loadBaseline       func(*release.State) (configBaseline, map[string]struct{}, error)
@@ -159,6 +160,8 @@ type configMutationDependencies struct {
 	preflight   func() error
 	writeState  func(*release.State) error
 	now         func() time.Time
+	cliVersion  string
+	cliCommit   string
 }
 
 type configRecoveryDependencies struct {
@@ -1106,6 +1109,11 @@ func executeConfigMutation(candidate release.Identity, prior *release.State, run
 	}
 
 	next := rotatedConfigState(prior, candidate, runID)
+	// Every completed operation restamps the provenance with the CLI that
+	// executed it: the state answers not only what is installed but which
+	// binary left it there.
+	next.CLIVersion = deps.cliVersion
+	next.CLICommit = deps.cliCommit
 	if err := deps.writeState(next); err != nil {
 		return nil, err
 	}
@@ -1118,10 +1126,19 @@ func executeConfigMutation(candidate release.Identity, prior *release.State, run
 	return next, nil
 }
 
+// rotatedConfigState derives the next durable state from the prior one.
+// Previous is derived from prior.Current; the provenance is carried forward
+// so a journal-recovery rewrite never silently drops it. Completed
+// operations (apply, rollback) restamp the provenance right after this in
+// executeConfigMutation, with the CLI that actually executed them.
 func rotatedConfigState(prior *release.State, candidate release.Identity, runID string) *release.State {
 	next := &release.State{Current: &release.Identity{Tag: candidate.Tag, Digest: candidate.Digest}, LastCompletedRunID: runID}
-	if prior != nil && prior.Current != nil {
-		next.Previous = &release.Identity{Tag: prior.Current.Tag, Digest: prior.Current.Digest}
+	if prior != nil {
+		if prior.Current != nil {
+			next.Previous = &release.Identity{Tag: prior.Current.Tag, Digest: prior.Current.Digest}
+		}
+		next.CLIVersion = prior.CLIVersion
+		next.CLICommit = prior.CLICommit
 	}
 	return next
 }
@@ -1422,6 +1439,8 @@ func (r *configRuntime) Apply(ctx context.Context, out io.Writer, req configAppl
 		preflight:   preflight,
 		writeState:  writeState,
 		now:         r.deps.now,
+		cliVersion:  r.deps.cliVersion,
+		cliCommit:   r.deps.cliCommit,
 	})
 	if err != nil {
 		return err
@@ -1636,6 +1655,8 @@ func (r *configRuntime) Rollback(ctx context.Context, out io.Writer, req configR
 		preflight:   preflight,
 		writeState:  writeState,
 		now:         r.deps.now,
+		cliVersion:  r.deps.cliVersion,
+		cliCommit:   r.deps.cliCommit,
 	})
 	if err != nil {
 		return err

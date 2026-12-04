@@ -11,10 +11,21 @@ import (
 // XDG_STATE_HOME/moonarch/state.json. Current/Previous are the verified
 // identities of the last two completed operations; LastCompletedRunID links
 // the state back to the journal/inventory run that produced it.
+//
+// CLIVersion and CLICommit record the provenance of the state itself: which
+// CLI (version and source commit of the binary) executed the operation that
+// last wrote this file. Together with the identities they answer "what do I
+// have installed and from where is it recovered" (spec
+// odd/tasks/v1.0.0.md, section 5, trazabilidad de lo instalado). Both fields
+// are optional and written with omitempty: a state.json from an older CLI
+// without them loads unchanged and leaves them empty, and a development
+// build without an injected commit records its explicit default.
 type State struct {
 	Current            *Identity `json:"current,omitempty"`
 	Previous           *Identity `json:"previous,omitempty"`
 	LastCompletedRunID string    `json:"last_completed_run_id"`
+	CLIVersion         string    `json:"cli_version,omitempty"`
+	CLICommit          string    `json:"cli_commit,omitempty"`
 }
 
 // stateFS is the small injectable filesystem boundary used by WriteAtomic so

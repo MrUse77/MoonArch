@@ -52,6 +52,7 @@ func newConfigCommand(newOperations configOperationsFactory) *cobra.Command {
 		newConfigApplyCommand(newOperations),
 		newConfigRollbackCommand(newOperations),
 		newConfigStatusCommand(newOperations),
+		newConfigListCommand(newOperations),
 	)
 	return command
 }
@@ -179,6 +180,7 @@ func defaultConfigOperations(*cobra.Command) configOperations {
 		cache:           cache,
 		dependencyProbe: release.NewOSDependencyProbe(),
 		cliVersion:      Version,
+		cliCommit:       BuildCommit,
 	})
 }
 
