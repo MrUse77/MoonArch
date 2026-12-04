@@ -25,6 +25,11 @@ check() {
 check "la ruta está declarada user-owned" \
   grep -qF '"home/.zshrc.local"' "$repo_root/cli/pkg/release/userowned.go"
 
+if ! command -v zsh >/dev/null 2>&1; then
+  echo "SKIP: zsh no está instalado en este entorno"
+  exit 0
+fi
+
 # 2. El .zshrc real, corrido interactivo en un HOME temporal, carga el archivo
 #    local cuando existe y no falla cuando no está. ZDOTDIR se fija al mismo
 #    directorio: si el entorno lo trae exportado, zsh lee otro startup file y
