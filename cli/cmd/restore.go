@@ -104,9 +104,10 @@ func restoreCandidates(inv *transaction.Inventory) ([]restoreCandidate, error) {
 	for _, entry := range inv.Entries {
 		targets = append(targets, entry.Target)
 	}
-	// The recorded identity was computed while skipping the machine-local
-	// sidecars, so the comparison has to skip them too, or every tree that
-	// carries one reads as user-modified.
+	// The recorded identity was computed while skipping the target's pruned
+	// entries, so the comparison has to skip exactly the same set. User-owned
+	// content is pruned too, which is consistent: it is never drift. Restoring
+	// over user-owned bytes is a separate, older hole of restore.
 	reader := plan.PruneStateReader(plan.DefaultStateReader(), plan.PrunePathsByDestination(targets))
 	var cands []restoreCandidate
 	for _, entry := range inv.Entries {
