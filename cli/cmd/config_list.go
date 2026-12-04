@@ -210,7 +210,8 @@ func printConfigList(out io.Writer, report configListReport) error {
 func listRetainedArtifacts(artifactsRoot string, state *release.State, readManifest func(string) (release.Manifest, error)) ([]configListArtifact, error) {
 	entries, err := os.ReadDir(artifactsRoot)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
+		// An empty list, never nil: the JSON report promises an array.
+		return []configListArtifact{}, nil
 	}
 	if err != nil {
 		return nil, fmt.Errorf("scan retained artifacts: %w", err)
