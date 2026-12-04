@@ -115,7 +115,7 @@ Luego ejecuta automáticamente:
 10. Habilitar servicios (`upower`, `power-profiles-daemon`)
 11. Configurar variables de entorno Qt/Wayland en `/etc/profile.d/`
 12. Si seleccionaste plugins de Hyprland, informar que quedaron diferidos para el segundo paso
-13. Instalar Selene como componente obligatorio ejecutando el `install.sh` propio de la shell en su tag de release más nuevo (no es un target de stow ni parte de los configs)
+13. Instalar Selene como componente obligatorio: resolver la release estable más nueva vía la API de releases de GitHub, clonar ese tag y ejecutar el `install.sh` propio de la shell, y verificar (sin escribir ni reparar) el marcador de dueñez `.selene-install` que su instalador deja junto al árbol (no es un target de stow ni parte de los configs; los detalles están en `docs/selene-ownership-contract.md`)
 
 Los plugins seleccionados no bloquean la instalación principal. Después de iniciar Hyprland, ejecutá:
 
