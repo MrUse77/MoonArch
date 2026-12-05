@@ -22,6 +22,11 @@ var (
 			BorderForeground(accent).
 			Padding(1, 2)
 
+	compactBorderStyle = lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(accent).
+				Padding(0, 2)
+
 	titleStyle = lipgloss.NewStyle().
 			Foreground(accent).
 			Bold(true).

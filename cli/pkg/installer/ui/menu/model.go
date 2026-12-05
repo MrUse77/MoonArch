@@ -6,6 +6,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Result holds the user's selections after the menu completes.
@@ -167,25 +168,38 @@ func (m Model) View() string {
 }
 
 func (m Model) viewCategories() string {
-	var b strings.Builder
+	cw := m.contentWidth()
+	inner := boxInnerWidth(cw)
 
-	// Header
-	header := borderStyle.Render(
-		banner() + "\n" +
-			subtitleStyle.Render("Arch Linux • Hyprland • Tokyo Night"),
-	)
-	b.WriteString(header)
-	b.WriteString("\n\n")
+	var above strings.Builder
 
-	// Core system note
-	b.WriteString(sectionStyle.Render("Core System (always installed)"))
-	b.WriteString("\n")
-	b.WriteString(dimmed("  zsh  stow  git  base-devel  fonts  icons  moonarch-themes"))
-	b.WriteString("\n\n")
-	b.WriteString(divider("─", 60))
-	b.WriteString("\n\n")
+	// Header. The compact layout drops the box's vertical padding and the
+	// static core-system note so the five default categories still fit on a
+	// 24-row terminal instead of scrolling.
+	if m.compact() {
+		above.WriteString(compactBorderStyle.Width(cw - 2).Render(
+			m.wordmark() + "\n" +
+				truncate(dimmed("Arch Linux • Hyprland • Tokyo Night"), inner),
+		))
+		above.WriteString("\n")
+	} else {
+		above.WriteString(borderStyle.Width(cw - 2).Render(
+			m.wordmark() + "\n" +
+				truncate(subtitleStyle.Render("Arch Linux • Hyprland • Tokyo Night"), inner),
+		))
+		above.WriteString("\n\n")
 
-	// Category list
+		// Core system note
+		above.WriteString(sectionStyle.Render("Core System (always installed)"))
+		above.WriteString("\n")
+		above.WriteString(truncate(dimmed("  zsh  stow  git  base-devel  fonts  icons  moonarch-themes"), cw))
+		above.WriteString("\n\n")
+	}
+	above.WriteString(divider("─", cw))
+
+	// Category list rows
+	rows := make([]string, 0, len(m.categories)+1)
+	cursorRow := 0
 	for i, cat := range m.categories {
 		cursor := "  "
 		if m.cursor == i {
@@ -216,49 +230,51 @@ func (m Model) viewCategories() string {
 			title = cursorStyle.Render(title)
 		}
 
-		fmt.Fprintf(&b, "%s%s %s", cursor, check, title)
+		var row strings.Builder
+		fmt.Fprintf(&row, "%s%s %s", cursor, check, title)
 
 		if len(cat.Packages) > 0 {
-			b.WriteString("  " + expandIcon())
+			row.WriteString("  " + expandIcon())
 		}
 
-		b.WriteString("\n")
+		rows = append(rows, truncate(row.String(), cw))
 
 		// Show description for cursor item
 		if m.cursor == i {
-			b.WriteString(categoryDescStyle.Render(cat.Description))
-			b.WriteString("\n")
+			cursorRow = len(rows) - 1
+			rows = append(rows, truncate(categoryDescStyle.Render(cat.Description), cw))
 		}
 	}
 
-	b.WriteString("\n")
-	b.WriteString(divider("─", 60))
-	b.WriteString("\n\n")
-
 	// Footer actions
+	var below strings.Builder
+	below.WriteString("\n")
+	below.WriteString(divider("─", cw))
+	below.WriteString("\n\n")
 	selectedCount := len(SelectedGroups(m.categories))
-	b.WriteString(fmt.Sprintf("  Groups selected: %d/%d\n", selectedCount, len(m.categories)))
+	below.WriteString(fmt.Sprintf("  Groups selected: %d/%d\n", selectedCount, len(m.categories)))
+	below.WriteString(helpStyle.Render(truncate("  ↑↓ navigate   space toggle   enter details   y confirm   esc quit", cw)))
 
-	b.WriteString(helpStyle.Render("  ↑↓ navigate   space toggle   enter details   y confirm   esc quit"))
-	b.WriteString("\n")
-
-	return containerStyle.Render(b.String())
+	viewport := viewportFor(m.height, above.String(), below.String())
+	body := layoutBody(above.String(), rows, cursorRow, viewport, below.String())
+	return containerStyle.Render(body)
 }
 
 func (m Model) viewDetail() string {
 	cat := m.categories[m.detailIdx]
-
-	var b strings.Builder
+	cw := m.contentWidth()
+	inner := boxInnerWidth(cw)
 
 	// Header
-	header := borderStyle.Render(
-		detailTitleStyle.Render(cat.Title) + "\n" +
-			dimmed(cat.Description),
-	)
-	b.WriteString(header)
-	b.WriteString("\n\n")
+	var above strings.Builder
+	above.WriteString(borderStyle.Width(cw - 2).Render(
+		truncate(detailTitleStyle.Render(cat.Title), inner) + "\n" +
+			truncate(dimmed(cat.Description), inner),
+	))
 
-	// Package list
+	// Package list rows
+	rows := make([]string, 0, len(cat.Packages)+1)
+	cursorRow := 0
 	for i, pkg := range cat.Packages {
 		cursor := "  "
 		if m.detailCursor == i {
@@ -272,21 +288,26 @@ func (m Model) viewDetail() string {
 			name = cursorStyle.Render(name)
 		}
 
-		fmt.Fprintf(&b, "%s%s %s\n", cursor, check, name)
+		var row strings.Builder
+		fmt.Fprintf(&row, "%s%s %s", cursor, check, name)
+
+		rows = append(rows, truncate(row.String(), cw))
 
 		if m.detailCursor == i {
-			b.WriteString(packageDescStyle.Render(pkg.Description))
-			b.WriteString("\n")
+			cursorRow = len(rows) - 1
+			rows = append(rows, truncate(packageDescStyle.Render(pkg.Description), cw))
 		}
 	}
 
-	b.WriteString("\n")
-	b.WriteString(divider("─", 60))
-	b.WriteString("\n\n")
-	b.WriteString(helpStyle.Render("  ↑↓ navigate   space toggle   esc/h back"))
-	b.WriteString("\n")
+	var below strings.Builder
+	below.WriteString("\n")
+	below.WriteString(divider("─", cw))
+	below.WriteString("\n\n")
+	below.WriteString(helpStyle.Render(truncate("  ↑↓ navigate   space toggle   esc/h back", cw)))
 
-	return containerStyle.Render(b.String())
+	viewport := viewportFor(m.height, above.String(), below.String())
+	body := layoutBody(above.String(), rows, cursorRow, viewport, below.String())
+	return containerStyle.Render(body)
 }
 
 // Result returns the menu selections, or nil if the user hasn't confirmed.
@@ -294,6 +315,112 @@ func (m Model) Result() *Result { return m.result }
 
 func dimmed(s string) string {
 	return lipgloss.NewStyle().Foreground(dim).Render(s)
+}
+
+// contentWidth is the shared content width for the current terminal,
+// excluding the container's horizontal padding of two cells per side.
+func (m Model) contentWidth() int {
+	if m.width <= 0 {
+		return 76
+	}
+	w := m.width - 4
+	if w < 20 {
+		w = 20
+	}
+	return w
+}
+
+// boxInnerWidth is the text area inside the bordered header for a given
+// content width (border: 2 cells, horizontal padding: 4 cells).
+func boxInnerWidth(cw int) int {
+	inner := cw - 6
+	if inner < 8 {
+		inner = 8
+	}
+	return inner
+}
+
+// collapseWordmark reports whether the wordmark must collapse to a single
+// MOONARCH line.
+func (m Model) collapseWordmark() bool {
+	return m.width < 100 || m.height < 30
+}
+
+// compact reports whether the categories view must use the reduced chrome
+// (single-line wordmark, no vertical box padding, no static core-system note).
+func (m Model) compact() bool {
+	return m.collapseWordmark()
+}
+
+// wordmark renders the adaptive title: full block art on wide, tall
+// terminals, a single MOONARCH line otherwise.
+func (m Model) wordmark() string {
+	if m.collapseWordmark() {
+		return accentStyle().Render("MOONARCH")
+	}
+	return banner()
+}
+
+// truncate cuts s to at most width cells, ANSI-aware, appending an ellipsis
+// when the text is cut so lines never wrap inside the frame.
+func truncate(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= width {
+		return s
+	}
+	return ansi.Truncate(s, width, "…")
+}
+
+// viewportFor returns how many list rows fit between the fixed header and
+// footer blocks for the current terminal height (two cells join the blocks
+// to the list).
+func viewportFor(height int, above, below string) int {
+	v := height - lipgloss.Height(above) - lipgloss.Height(below) - 2
+	if v < 1 {
+		v = 1
+	}
+	return v
+}
+
+// windowRows returns the visible slice of rows, scrolling so that the cursor
+// row always stays inside the viewport.
+func windowRows(rows []string, cursorRow, viewport int) []string {
+	if len(rows) == 0 {
+		return nil
+	}
+	if viewport > len(rows) {
+		viewport = len(rows)
+	}
+	if viewport < 1 {
+		viewport = 1
+	}
+	offset := 0
+	if cursorRow >= offset+viewport {
+		offset = cursorRow - viewport + 1
+	}
+	if cursorRow < offset {
+		offset = cursorRow
+	}
+	if max := len(rows) - viewport; offset > max {
+		offset = max
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	return rows[offset : offset+viewport]
+}
+
+// layoutBody assembles the fixed header block, the visible list window and
+// the fixed footer block.
+func layoutBody(above string, rows []string, cursorRow, viewport int, below string) string {
+	var b strings.Builder
+	b.WriteString(above)
+	b.WriteString("\n\n")
+	b.WriteString(strings.Join(windowRows(rows, cursorRow, viewport), "\n"))
+	b.WriteString(below)
+	return b.String()
 }
 
 func divider(char string, width int) string {
