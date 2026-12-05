@@ -27,6 +27,7 @@ type PackageReviewModel struct {
 	Details        TwoPhaseReviewDetails
 	State          State
 	ReviewRendered bool
+	Width          int
 }
 
 // NewPackageReviewModel creates a package review model for the two-phase route.
@@ -73,20 +74,32 @@ func (m *PackageReviewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, tea.Quit
 			}
 		}
+	case tea.WindowSizeMsg:
+		if msg.Width > 0 {
+			m.Width = msg.Width
+		}
+		return m, nil
 	}
 	return m, nil
 }
 
+var packageReviewProse = []string{
+	"The exact managed targets will be discovered after the repository is acquired.",
+	"Accepting authorizes the package phase, repository acquisition, and configuration phase.",
+	"Automatic rollback applies only to managed targets, not package effects or the clone.",
+}
+
 func (m *PackageReviewModel) View() string {
+	width := effectiveReviewWidth(m.Width)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Package phase review %s\n\n", m.State)
-	fmt.Fprintf(&b, "Plan fingerprint: %s\n", m.Plan.Fingerprint)
-	fmt.Fprintf(&b, "Repository destination: %s\n", m.Details.RepositoryDestination)
-	fmt.Fprintf(&b, "Repository ref: %s\n", m.Details.RepositoryRef)
+	writeFingerprint(&b, m.Plan.Fingerprint)
+	writeWrappedRow(&b, width, "Repository destination: ", m.Details.RepositoryDestination)
+	writeWrappedRow(&b, width, "Repository ref: ", m.Details.RepositoryRef)
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "The exact managed targets will be discovered after the repository is acquired.")
-	fmt.Fprintln(&b, "Accepting authorizes the package phase, repository acquisition, and configuration phase.")
-	fmt.Fprintln(&b, "Automatic rollback applies only to managed targets, not package effects or the clone.")
+	for _, sentence := range packageReviewProse {
+		writeWrappedRow(&b, width, "", sentence)
+	}
 	fmt.Fprintln(&b)
 	fmt.Fprintf(&b, "External actions: %d\n", len(m.Plan.ExternalActions()))
 	for _, action := range m.Plan.ExternalActions() {
@@ -94,7 +107,7 @@ func (m *PackageReviewModel) View() string {
 		if action.Irreversible {
 			warning = " (irreversible)"
 		}
-		fmt.Fprintf(&b, "  - %s [%s]%s\n", action.Description, action.Classification, warning)
+		writeWrappedRow(&b, width, "  - ", fmt.Sprintf("%s [%s]%s", action.Description, action.Classification, warning))
 	}
 	if m.State == StateReview && m.ReviewRendered {
 		b.WriteString("\nConfirm all actions? [y/enter] yes, [n/esc] abort\n")
@@ -151,10 +164,10 @@ func ReviewPackagePlanWithContext(
 func DisplayConfigurationPlan(output io.Writer, p plan.InstallationPlan) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Configuration phase\n\n")
-	fmt.Fprintf(&b, "Plan fingerprint: %s\n", p.Fingerprint)
+	writeFingerprint(&b, p.Fingerprint)
 	fmt.Fprintf(&b, "Managed targets: %d\n", len(p.ManagedTargets()))
 	for _, target := range p.ManagedTargets() {
-		fmt.Fprintf(&b, "  - %s [%s]\n", target.Destination, target.Kind)
+		writeWrappedRow(&b, defaultReviewWidth, "  - ", fmt.Sprintf("%s [%s]", target.Destination, target.Kind))
 	}
 	fmt.Fprintf(&b, "External actions: %d\n", len(p.ExternalActions()))
 	for _, action := range p.ExternalActions() {
@@ -162,10 +175,10 @@ func DisplayConfigurationPlan(output io.Writer, p plan.InstallationPlan) error {
 		if action.Irreversible {
 			warning = " (irreversible)"
 		}
-		fmt.Fprintf(&b, "  - %s [%s]%s\n", action.Description, action.Classification, warning)
+		writeWrappedRow(&b, defaultReviewWidth, "  - ", fmt.Sprintf("%s [%s]%s", action.Description, action.Classification, warning))
 	}
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "Authorization was already granted; configuration execution will start now.")
+	writeWrappedRow(&b, defaultReviewWidth, "", "Authorization was already granted; configuration execution will start now.")
 	_, err := output.Write([]byte(b.String()))
 	return err
 }

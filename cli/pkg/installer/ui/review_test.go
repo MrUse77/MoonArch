@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -63,6 +66,135 @@ func updateReview(t *testing.T, m *Model, msg tea.Msg) *Model {
 	t.Helper()
 	updated, _ := m.Update(msg)
 	return updated.(*Model)
+}
+
+var ansiSequence = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+func stripANSI(s string) string { return ansiSequence.ReplaceAllString(s, "") }
+
+func lineWidth(line string) int { return utf8.RuneCountInString(stripANSI(line)) }
+
+// unwrap reconstitutes logical text from wrapped rendering: it strips ANSI
+// sequences, joins lines and collapses runs of whitespace into single spaces.
+func unwrap(s string) string {
+	return strings.Join(strings.Fields(stripANSI(s)), " ")
+}
+
+// squash removes all whitespace so hard-wrapped tokens can still be matched.
+func squash(s string) string {
+	var b strings.Builder
+	for _, r := range stripANSI(s) {
+		if !unicode.IsSpace(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func assertLinesFit(t *testing.T, label string, view string, width int) {
+	t.Helper()
+	for i, line := range strings.Split(view, "\n") {
+		if w := lineWidth(line); w > width {
+			t.Errorf("%s: line %d is %d columns (> %d): %q", label, i, w, width, line)
+		}
+	}
+}
+
+func widthTestPlan(t *testing.T) plan.InstallationPlan {
+	t.Helper()
+	p, err := plan.NewInstallationPlanWithActions("width-test", []plan.Target{{
+		Source:      "/repo/hyprland.conf",
+		Destination: "/home/user/.config/hyprland/hyprland-with-an-extremely-long-single-token-destination-path-without-any-spaces.conf",
+		Kind:        plan.CopyFile,
+	}}, []plan.ExternalAction{{
+		Description:    "enable systemd user units and install packages for a very long external action description that definitely exceeds the eighty column terminal width",
+		Classification: "privileged",
+		Irreversible:   true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestReviewModel_ViewFitsTerminalWidth(t *testing.T) {
+	p := widthTestPlan(t)
+	for _, tc := range []struct {
+		name   string
+		width  int
+		msgSet bool
+	}{
+		{"default 80 when no size message arrives", 80, false},
+		{"80 columns", 80, true},
+		{"100 columns", 100, true},
+		{"120 columns", 120, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewReviewModel(p, &fakeExecutor{})
+			m = updateReview(t, m, PlanReadyMsg{Plan: p})
+			m = updateReview(t, m, ReviewRenderedMsg{})
+			if tc.msgSet {
+				m = updateReview(t, m, tea.WindowSizeMsg{Width: tc.width, Height: 24})
+			}
+			assertLinesFit(t, tc.name, m.View(), tc.width)
+		})
+	}
+}
+
+func TestReviewModel_FingerprintLabelAndValueOnSeparateLines(t *testing.T) {
+	p := widthTestPlan(t)
+	m := NewReviewModel(p, &fakeExecutor{})
+	m = updateReview(t, m, PlanReadyMsg{Plan: p})
+	m = updateReview(t, m, ReviewRenderedMsg{})
+	lines := strings.Split(m.View(), "\n")
+	found := false
+	for _, line := range lines {
+		if strings.Contains(line, "Plan fingerprint") && strings.Contains(line, p.Fingerprint) {
+			t.Fatalf("fingerprint label and 64-hex value share a line: %q", line)
+		}
+		if strings.Contains(line, p.Fingerprint) {
+			found = true
+			if w := lineWidth(line); w > 80 {
+				t.Errorf("fingerprint value line is %d columns (> 80)", w)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("fingerprint value missing from view")
+	}
+}
+
+func TestReviewModel_WrappingDropsNoInformation(t *testing.T) {
+	p := widthTestPlan(t)
+	for _, width := range []int{80, 100, 120} {
+		m := NewReviewModel(p, &fakeExecutor{})
+		m = updateReview(t, m, PlanReadyMsg{Plan: p})
+		m = updateReview(t, m, ReviewRenderedMsg{})
+		m = updateReview(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+		s := squash(m.View())
+		for _, want := range []string{
+			squash("/home/user/.config/hyprland/hyprland-with-an-extremely-long-single-token-destination-path-without-any-spaces.conf"),
+			squash("enable systemd user units and install packages for a very long external action description that definitely exceeds the eighty column terminal width"),
+			"privileged", "irreversible",
+		} {
+			if !strings.Contains(s, want) {
+				t.Errorf("width %d: view dropped %q", width, want)
+			}
+		}
+	}
+}
+
+func TestReviewModel_ExecutionStartedIsPrintedByRunNotView(t *testing.T) {
+	m := NewReviewModel(testReviewPlan(t), &fakeExecutor{})
+	m = updateReview(t, m, PlanReadyMsg{Plan: m.Plan})
+	m = updateReview(t, m, ReviewRenderedMsg{})
+	m = updateReview(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.State != StateExecuting {
+		t.Fatalf("state = %s, want executing", m.State)
+	}
+	if strings.Contains(m.View(), "Execution started") {
+		t.Fatal("View() must not render Execution started; ui/run.go prints it after the program ends")
+	}
 }
 
 func TestReviewModel_RequiresExplicitRenderedEventBeforeConfirmation(t *testing.T) {
@@ -218,6 +350,14 @@ func TestReviewModel_DeclineEscapeAndCtrlCAbortWithoutExecution(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReviewModel_ProseSentencesFitEightyColumns(t *testing.T) {
+	m := NewReviewModel(testReviewPlan(t), &fakeExecutor{})
+	m = updateReview(t, m, PlanReadyMsg{Plan: m.Plan})
+	m = updateReview(t, m, ReviewRenderedMsg{})
+	m = updateReview(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	assertLinesFit(t, "plan review prose", m.View(), 80)
 }
 
 func TestReviewModel_PreservesPlanFingerprintAndRendersClassifications(t *testing.T) {
