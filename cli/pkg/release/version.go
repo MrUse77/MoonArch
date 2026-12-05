@@ -15,21 +15,26 @@ type VersionIdentity struct {
 	Digest string
 }
 
-// configReleaseVersionRe matches the exact shape config-vMAJOR.MINOR.PATCH
-// with strictly numeric segments.
-var configReleaseVersionRe = regexp.MustCompile(`^config-v[0-9]+\.[0-9]+\.[0-9]+$`)
+// configReleaseVersionRe matches the exact shapes config-vMAJOR.MINOR.PATCH
+// and config-vMAJOR.MINOR.PATCH-rcN with strictly numeric segments. The rc
+// number must start at 1 with no leading zeros; other prerelease forms,
+// uppercase variants, and trailing suffixes do not match.
+var configReleaseVersionRe = regexp.MustCompile(`^config-v[0-9]+\.[0-9]+\.[0-9]+(?:-rc[1-9][0-9]*)?$`)
 
-// ParseConfigVersion accepts only an exact stable config-vMAJOR.MINOR.PATCH
-// configuration release tag. It rejects latest, channels, pins, prereleases,
-// build metadata, legacy v* CLI tags, bare "config", and malformed shapes.
-// The returned identity carries the tag but no digest until admission.
+// ParseConfigVersion accepts only an exact config-vMAJOR.MINOR.PATCH or
+// config-vMAJOR.MINOR.PATCH-rcN configuration release tag. It rejects latest,
+// channels, pins, other prerelease forms, build metadata, legacy v* CLI tags,
+// bare "config", and malformed shapes. The returned identity carries the tag
+// but no digest until admission.
 func ParseConfigVersion(raw string) (VersionIdentity, error) {
 	if !configReleaseVersionRe.MatchString(raw) {
 		return VersionIdentity{}, &InvalidConfigVersionError{Value: raw}
 	}
 	// Strict semver re-validates the numeric core so shapes like
 	// config-v01.2.3 (leading zeros) are rejected even though they match the
-	// shape regex.
+	// shape regex. SemVer ordering itself puts a prerelease below its stable
+	// of the same number (1.0.0-rc1 < 1.0.0); no code path here compares
+	// config versions by order, only by exact tag.
 	if _, err := semver.StrictNewVersion(strings.TrimPrefix(raw, "config-v")); err != nil {
 		return VersionIdentity{}, &InvalidConfigVersionError{Value: raw}
 	}

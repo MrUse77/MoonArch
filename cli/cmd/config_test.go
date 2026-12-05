@@ -87,6 +87,7 @@ func TestConfigApplyAcceptsOnlyExactRelease(t *testing.T) {
 		wantError bool
 	}{
 		{name: "exact stable config release", selector: "config-v1.2.3"},
+		{name: "release candidate config release", selector: "config-v1.0.0-rc1"},
 		{name: "latest selector", selector: "latest", wantError: true},
 	}
 	for _, tt := range tests {
