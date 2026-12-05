@@ -40,7 +40,9 @@ const (
 
 // JournalRecord is one NDJSON line. Payload carries per-target detail for
 // mutated/kept records (the destination path) and the inventory path for
-// prepared/committed records.
+// prepared/committed records. Tag is recorded and matched opaquely — the
+// journal never orders versions, so a prerelease tag is just another exact
+// string here.
 type JournalRecord struct {
 	OpID    string       `json:"op_id"`
 	Phase   JournalPhase `json:"phase"`

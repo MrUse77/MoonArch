@@ -11,6 +11,11 @@ import (
 // state.json. It is deliberately a separate type from VersionIdentity (the
 // resolution-side identity in version.go): Identity carries the JSON tags the
 // design's state contract requires and is only produced after admission.
+//
+// Tag is never ordered or compared across versions — every consumer matches
+// it by exact bytes (state provenance, journal records, evidence token) — so
+// a prerelease tag like config-v1.0.0-rc1 needs no ordering semantics here:
+// it is just another exact identity string.
 type Identity struct {
 	Tag    string `json:"tag"`
 	Digest string `json:"digest"`

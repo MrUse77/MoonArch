@@ -73,6 +73,21 @@ func TestParseManifest(t *testing.T) {
 		{name: "whitespace only document", data: "   \n\t ", wantErr: true},
 		{name: "malformed json", data: `{"schema_version":`, wantErr: true},
 		{name: "missing schema_version", data: `{"catalog": []}`, wantErr: true},
+		{
+			// ParseManifest treats schema_version as an opaque string: it only
+			// checks presence. Gating against the supported value is an exact
+			// equality in CheckCompatibility ("1"), never a SemVer parse or
+			// ordering, so prerelease-shaped schema versions have no meaning
+			// here — they parse and are later rejected wholesale as unsupported.
+			name: "prerelease-shaped schema_version parses opaquely",
+			data: `{"schema_version": "1-rc1", "catalog": []}`,
+			want: Manifest{SchemaVersion: "1-rc1", Catalog: []CatalogEntry{}},
+		},
+		{
+			name: "semver-shaped schema_version parses opaquely",
+			data: `{"schema_version": "1.0.0", "catalog": []}`,
+			want: Manifest{SchemaVersion: "1.0.0", Catalog: []CatalogEntry{}},
+		},
 		{name: "missing catalog field", data: `{"schema_version": "1"}`, wantErr: true},
 		{name: "entry missing path", data: `{"schema_version": "1", "catalog": [{"digest": "abc"}]}`, wantErr: true},
 		{name: "entry missing digest", data: `{"schema_version": "1", "catalog": [{"path": "a"}]}`, wantErr: true},

@@ -153,6 +153,32 @@ func TestEvidenceToken_MismatchRejects(t *testing.T) {
 	}
 }
 
+// TestEvidenceToken_PrereleaseTagBoundExactly pins that a prerelease config
+// tag participates in identity binding as exact bytes: the token for
+// config-v1.0.0-rc2 differs from both its stable core and its sibling rc, so
+// drift authorization cannot transfer across the prerelease boundary.
+func TestEvidenceToken_PrereleaseTagBoundExactly(t *testing.T) {
+	in := evidenceFixture()
+	in.Tag = "config-v1.0.0-rc2"
+	prereleaseToken := ComputeEvidenceToken(in)
+
+	if prereleaseToken == evidenceGoldenToken {
+		t.Fatal("prerelease tag must bind to a different token than its stable core")
+	}
+	sibling := in
+	sibling.Tag = "config-v1.0.0-rc1"
+	if ComputeEvidenceToken(sibling) == prereleaseToken {
+		t.Fatal("sibling prerelease tags must bind to different tokens")
+	}
+	if err := VerifyEvidenceToken(in, prereleaseToken); err != nil {
+		t.Fatalf("exact prerelease tag must authorize: %v", err)
+	}
+	stableCore := evidenceFixture()
+	if err := VerifyEvidenceToken(stableCore, prereleaseToken); err == nil {
+		t.Fatal("stable core must not authorize with a prerelease-bound token")
+	}
+}
+
 func TestEvidenceToken_FreshScanMatches(t *testing.T) {
 	// A fresh full-plan scan that reproduces the exact observation set with
 	// the same release identity MUST authorize; only the exact bound set may.

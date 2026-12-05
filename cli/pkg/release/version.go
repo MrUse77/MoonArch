@@ -55,7 +55,14 @@ const (
 
 // CompareVersions parses both values as strict SemVer versions, strips at most one
 // leading lowercase "v" prefix from each, and returns the semantic relationship
-// between them.
+// between them. The ordering is full SemVer ordering, so prerelease suffixes
+// participate: 0.2.9 < 0.3.0-rc1 < 0.3.0 < 1.0.0-rc2 < 1.0.0. An installed rc
+// CLI therefore updates to its promoted stable release and is refused only
+// when it is genuinely newer than the latest release. rc numbers are never
+// special-cased: rcN identifiers compare the way SemVer defines alphanumeric
+// identifiers (ASCII lexical, so rc10 < rc2), which is unreachable in
+// practice because the latest CLI release endpoint only ever returns a
+// stable tag.
 func CompareVersions(installedRaw, latestRaw string) (VersionComparison, error) {
 	installed, err := parseVersion(installedRaw, "installed version")
 	if err != nil {
