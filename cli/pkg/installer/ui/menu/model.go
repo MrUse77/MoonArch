@@ -40,6 +40,7 @@ type Model struct {
 
 // New creates a new menu model with the given categories.
 func New(categories []Category) Model {
+	ensurePalette()
 	return Model{
 		categories:   categories,
 		cursor:       0,
@@ -157,6 +158,7 @@ func (m *Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) View() string {
+	ensurePalette()
 	switch m.state {
 	case stateCategories:
 		return m.viewCategories()
@@ -222,7 +224,9 @@ func (m Model) viewCategories() string {
 		} else if allOff {
 			check = crossStyle.Render("☐")
 		} else {
-			check = checkStyle.Render("◐")
+			// Partial selection is the warn role, not ok: the spinner
+			// reading comes from the green (owner decision D2).
+			check = partialStyle.Render("◐")
 		}
 
 		title := cat.Title
@@ -233,10 +237,8 @@ func (m Model) viewCategories() string {
 		var row strings.Builder
 		fmt.Fprintf(&row, "%s%s %s", cursor, check, title)
 
-		if len(cat.Packages) > 0 {
-			row.WriteString("  " + expandIcon())
-		}
-
+		// No per-row expand icon (owner decision D1): expansion is conveyed
+		// by the status-line verb and indentation.
 		rows = append(rows, truncate(row.String(), cw))
 
 		// Show description for cursor item

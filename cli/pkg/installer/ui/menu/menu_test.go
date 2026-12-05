@@ -2,6 +2,9 @@ package menu
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -9,7 +12,256 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/muesli/termenv"
 )
+
+// TestMain keeps every test off the real $HOME: the themes root points at a
+// directory that does not exist, so all tests run against the embedded
+// Tokyo Night fallback unless a test overrides the root itself.
+func TestMain(m *testing.M) {
+	os.Setenv("MOONARCH_THEMES_ROOT", filepath.Join(os.TempDir(), "moonarch-cli-test-themes-root-missing"))
+	code := m.Run()
+	os.Unsetenv("MOONARCH_THEMES_ROOT")
+	os.Exit(code)
+}
+
+// reloadPalette forces the palette to be re-read from MOONARCH_THEMES_ROOT
+// and the styles rebuilt on the next ensurePalette call. Tests only.
+func reloadPalette() {
+	paletteMu.Lock()
+	defer paletteMu.Unlock()
+	paletteLoaded.Store(false)
+	loadPalette()
+}
+
+// withProfile forces a lipgloss colour profile for the test and restores
+// the previous one afterwards, so degradation can be observed without a TTY.
+func withProfile(t *testing.T, p termenv.Profile) {
+	t.Helper()
+	prev := lipgloss.DefaultRenderer().ColorProfile()
+	lipgloss.SetColorProfile(p)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prev) })
+}
+
+// withThemeRoot points MOONARCH_THEMES_ROOT at root for the test and forces
+// the palette to reload. The reload cleanup is registered before Setenv so
+// teardown runs env-restore first and the reload last, leaving later tests
+// on the TestMain fallback root.
+func withThemeRoot(t *testing.T, root string) {
+	t.Helper()
+	t.Cleanup(reloadPalette)
+	t.Setenv("MOONARCH_THEMES_ROOT", root)
+	reloadPalette()
+}
+
+// fixtureThemeJSON is a contract-complete quickshell.json (13 tokens,
+// version 1) whose accent is deliberately #ff00ff so its truecolor
+// rendering (38;2;255;0;255) is unmistakable.
+const fixtureThemeJSON = `{"version":1,"bg":"#1a1b26","bgDeep":"#11121a","surface":"#24283b","surfaceBright":"#292e42","text":"#c0caf5","textDim":"#707692","accent":"#ff00ff","urgent":"#f7768e","success":"#9ece6a","warning":"#e0af68","purple":"#bb9af7","cyan":"#7dcfff","gray":"#414868"}`
+
+// writeThemeBundle creates a minimal theme bundle under root with the given
+// quickshell.json and a relative current symlink, mirroring the layout the
+// theme contract describes (root/<id>/ + root/current -> <id>).
+func writeThemeBundle(t *testing.T, root, quickshell string) {
+	t.Helper()
+	dir := filepath.Join(root, "fixture")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "quickshell.json"), []byte(quickshell), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("fixture", filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// menuLegacyGhostty is a complete legacy ghostty.conf (no quickshell.json
+// in the bundle) whose palette 4 accent is #ff00ff — deliberately not
+// Tokyo Night — so its truecolor form (38;2;255;0;255) is unmistakable.
+const menuLegacyGhostty = `theme = Legacy Test
+palette = 0=#101010
+palette = 1=#aa0000
+palette = 2=#00aa00
+palette = 3=#aa5500
+palette = 4=#ff00ff
+palette = 5=#aa00aa
+palette = 6=#00aaaa
+palette = 7=#aaaaaa
+palette = 8=#555555
+palette = 9=#ff5555
+palette = 10=#55ff55
+palette = 11=#ffff55
+palette = 12=#5555ff
+palette = 13=#ff55ff
+palette = 14=#55ffff
+palette = 15=#eeeeee
+background = #101010
+foreground = #eeeeee
+`
+
+// writeMenuLegacyBundle creates a pre-1.0 bundle under root (ghostty.conf
+// only, relative current symlink).
+func writeMenuLegacyBundle(t *testing.T, root, ghostty string) {
+	t.Helper()
+	dir := filepath.Join(root, "fixture")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ghostty.conf"), []byte(ghostty), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("fixture", filepath.Join(root, "current")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// S1, tier 2 end to end — with MOONARCH_THEMES_ROOT at a legacy bundle
+// without quickshell.json, the menu is coloured from ghostty.conf: accent
+// cells render the palette-4 truecolor form, not the embedded fallback.
+func TestS1LegacyGhosttyBundleColorsMenu(t *testing.T) {
+	root := t.TempDir()
+	writeMenuLegacyBundle(t, root, menuLegacyGhostty)
+	withThemeRoot(t, root)
+	withProfile(t, termenv.TrueColor)
+
+	out := feed(t, DefaultCategories(), 80, 24).View()
+	if !strings.Contains(out, "38;2;255;0;255") {
+		t.Errorf("legacy ghostty accent: want 38;2;255;0;255 in categories view, got %q", out)
+	}
+	if strings.Contains(out, "38;2;121;162;247") {
+		t.Error("menu is still coloured from the embedded Tokyo Night fallback")
+	}
+}
+
+// S1 — with MOONARCH_THEMES_ROOT at a fixture bundle whose quickshell.json
+// declares accent #ff00ff, accent-styled cells render SGR
+// 38;2;255;0;255 under the forced truecolor profile.
+func TestS1FixtureThemeAccentTrueColor(t *testing.T) {
+	root := t.TempDir()
+	writeThemeBundle(t, root, fixtureThemeJSON)
+	withThemeRoot(t, root)
+	withProfile(t, termenv.TrueColor)
+
+	out := feed(t, DefaultCategories(), 80, 24).View()
+	if !strings.Contains(out, "38;2;255;0;255") {
+		t.Errorf("fixture accent #ff00ff: want 38;2;255;0;255 in categories view, got %q", out)
+	}
+}
+
+// S1 — with no themes root present, the embedded Tokyo Night fallback
+// applies: accent cells render the #7aa2f7 truecolor form.
+func TestS1FallbackAccentTrueColor(t *testing.T) {
+	withThemeRoot(t, filepath.Join(t.TempDir(), "missing"))
+	withProfile(t, termenv.TrueColor)
+
+	out := feed(t, DefaultCategories(), 80, 24).View()
+	// termenv's uint8(f.R*255) truncation renders #7aa2f7 as 121;162;247,
+	// one below the nominal 122 red channel; see the report on S1.
+	if !strings.Contains(out, "38;2;121;162;247") {
+		t.Errorf("fallback accent #7aa2f7: want 38;2;121;162;247 in categories view, got %q", out)
+	}
+}
+
+// S2 — no rendered line of the menu surfaces paints a background at any
+// tested size; the terminal owns its background.
+func TestS2NoPaintedBackground(t *testing.T) {
+	withProfile(t, termenv.TrueColor)
+	for _, size := range [][2]int{{40, 20}, {80, 24}, {120, 40}} {
+		views := []struct{ name, out string }{
+			{"categories", feed(t, DefaultCategories(), size[0], size[1]).View()},
+			{"detail", feed(t, DefaultCategories(), size[0], size[1], "enter").View()},
+		}
+		for _, v := range views {
+			if strings.Contains(v.out, "48;2;") || strings.Contains(v.out, "48;5;") {
+				t.Errorf("%dx%d %s paints a background", size[0], size[1], v.name)
+			}
+		}
+	}
+}
+
+// S3 — with the profile forced to ANSI-256 and to ANSI-16, no truecolor
+// sequence escapes, each profile still emits its own colour form, and no
+// line exceeds 80 columns.
+func TestS3NoTruecolorUnderDegradedProfiles(t *testing.T) {
+	for _, p := range []termenv.Profile{termenv.ANSI256, termenv.ANSI} {
+		withProfile(t, p)
+		out := feed(t, DefaultCategories(), 80, 24).View()
+		if strings.Contains(out, "38;2;") {
+			t.Errorf("profile %v: truecolor sequence escaped", p)
+		}
+		switch p {
+		case termenv.ANSI256:
+			if !strings.Contains(out, "38;5;") {
+				t.Errorf("profile %v: want a 256-colour sequence, got %q", p, out)
+			}
+		case termenv.ANSI:
+			if strings.Contains(out, "38;5;") {
+				t.Errorf("profile %v: 256-colour sequence escaped", p)
+			}
+			if !regexp.MustCompile(`\x1b\[(3|9)[0-7]m`).MatchString(out) {
+				t.Errorf("profile %v: want a 16-colour SGR sequence, got %q", p, out)
+			}
+		}
+		for i, line := range strings.Split(out, "\n") {
+			if lw := lipgloss.Width(stripANSI(line)); lw > 80 {
+				t.Errorf("profile %v: line %d width %d > 80: %q", p, i, lw, stripANSI(line))
+			}
+		}
+	}
+}
+
+// S4/D1 — the identical per-row ▶ is gone everywhere, → never renders on
+// the menu screens, and the cursor › renders exactly once per screen.
+func TestS4RowGlyphsCleanedUp(t *testing.T) {
+	categories := stripANSI(feed(t, DefaultCategories(), 80, 24).View())
+	if strings.Contains(categories, "▶") {
+		t.Error("categories view still renders the per-row ▶")
+	}
+	if strings.Contains(categories, "→") {
+		t.Error("categories view renders →")
+	}
+	if got := strings.Count(categories, "›"); got != 1 {
+		t.Errorf("categories view renders › %d times, want exactly 1", got)
+	}
+
+	detail := stripANSI(feed(t, DefaultCategories(), 80, 24, "enter").View())
+	if strings.Contains(detail, "▶") {
+		t.Error("detail view still renders the per-row ▶")
+	}
+	if strings.Contains(detail, "→") {
+		t.Error("detail view renders →")
+	}
+	if got := strings.Count(detail, "›"); got != 1 {
+		t.Errorf("detail view renders › %d times, want exactly 1", got)
+	}
+}
+
+// S4/D2 — the ◐ glyph renders in the warn role, not in the ok colour that
+// made it read as a spinner.
+func TestS4PartialGlyphUsesWarn(t *testing.T) {
+	withProfile(t, termenv.TrueColor)
+
+	out := feed(t, DefaultCategories(), 80, 24).View()
+	const warnSeq = "38;2;224;175;104" // Tokyo Night warning #e0af68
+	const okSeq = "38;2;158;206;105"   // Tokyo Night success #9ece6a (termenv truncates 106 → 105)
+	found := false
+	for _, line := range strings.Split(out, "\n") {
+		if !strings.Contains(stripANSI(line), "◐") {
+			continue
+		}
+		found = true
+		if !strings.Contains(line, warnSeq) {
+			t.Errorf("◐ row not rendered with the warn colour: %q", line)
+		}
+		if strings.Contains(line, okSeq) {
+			t.Errorf("◐ row still rendered with the ok colour: %q", line)
+		}
+	}
+	if !found {
+		t.Fatal("no partially selected row (◐) rendered; Development Tools is 6/8 by default")
+	}
+}
 
 var (
 	widths  = []int{40, 60, 80, 100, 140, 200}
