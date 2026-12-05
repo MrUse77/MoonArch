@@ -15,7 +15,7 @@ import (
 // foreground-only by design — the TUI never paints a background, so there
 // is deliberately no bg role.
 var (
-	accent    lipgloss.Color // accent token: wordmark, titles, focus border
+	accent    lipgloss.Color // accent token: wordmark, screen titles, focus border
 	subtle    lipgloss.Color // gray token: rules and dividers
 	highlight lipgloss.Color // purple token: the cursor row
 	fg        lipgloss.Color // text token: titles, labels, primary text
@@ -27,41 +27,18 @@ var (
 
 // Layout styles. Rebuilt from the palette by buildStyles.
 var (
-	// Layout
-	containerStyle lipgloss.Style
+	// Shared row and header styles
+	fgStyle   lipgloss.Style // labels and right-aligned counts
+	infoStyle lipgloss.Style // informational values (counts), info role
 
-	borderStyle = lipgloss.NewStyle()
+	checkStyle   lipgloss.Style // ☑, ok role
+	partialStyle lipgloss.Style // ◐, warn role (owner decision D2)
+	crossStyle   lipgloss.Style // ☐, err role
 
-	compactBorderStyle = lipgloss.NewStyle()
+	cursorStyle lipgloss.Style // the cursor row title (focus role)
 
-	titleStyle lipgloss.Style
-
-	subtitleStyle lipgloss.Style
-
-	sectionStyle lipgloss.Style
-
-	// Category list items
-	categorySelectedStyle   lipgloss.Style
-	categoryUnselectedStyle lipgloss.Style
-	categoryTitleStyle      = lipgloss.NewStyle()
-	categoryDescStyle       lipgloss.Style
-
-	checkStyle   lipgloss.Style
-	partialStyle lipgloss.Style
-	crossStyle   lipgloss.Style
-
-	cursorStyle lipgloss.Style
-
-	// Detail view
-	detailTitleStyle lipgloss.Style
-
-	packageSelectedStyle   lipgloss.Style
-	packageUnselectedStyle lipgloss.Style
-	packageDescStyle       lipgloss.Style
-
-	helpStyle lipgloss.Style
-
-	dividerStyle lipgloss.Style
+	// The ? help overlay: the redesign's only rounded frame (§3.5).
+	helpFrameStyle lipgloss.Style
 )
 
 // buildStyles binds every colour role to a palette value and rebuilds the
@@ -76,45 +53,11 @@ func buildStyles(p theme.Palette) {
 	warn = lipgloss.Color(p.Warn)
 	danger = lipgloss.Color(p.Danger)
 
-	containerStyle = lipgloss.NewStyle().
-		Padding(0, 2)
+	fgStyle = lipgloss.NewStyle().
+		Foreground(fg)
 
-	borderStyle = lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(accent).
-		Padding(1, 2)
-
-	compactBorderStyle = lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(accent).
-		Padding(0, 2)
-
-	titleStyle = lipgloss.NewStyle().
-		Foreground(accent).
-		Bold(true).
-		MarginBottom(1)
-
-	subtitleStyle = lipgloss.NewStyle().
-		Foreground(dim).
-		MarginBottom(1)
-
-	sectionStyle = lipgloss.NewStyle().
-		Foreground(dim).
-		MarginTop(1).
-		MarginBottom(0)
-
-	// Category list items
-	categorySelectedStyle = lipgloss.NewStyle().
-		Foreground(fg).
-		PaddingLeft(1)
-
-	categoryUnselectedStyle = lipgloss.NewStyle().
-		Foreground(dim).
-		PaddingLeft(1)
-
-	categoryDescStyle = lipgloss.NewStyle().
-		Foreground(dim).
-		PaddingLeft(4)
+	infoStyle = lipgloss.NewStyle().
+		Foreground(lipgloss.Color(p.Info))
 
 	checkStyle = lipgloss.NewStyle().
 		Foreground(ok).
@@ -132,30 +75,10 @@ func buildStyles(p theme.Palette) {
 		Foreground(highlight).
 		Bold(true)
 
-	// Detail view
-	detailTitleStyle = lipgloss.NewStyle().
-		Foreground(accent).
-		Bold(true).
-		MarginBottom(1)
-
-	packageSelectedStyle = lipgloss.NewStyle().
-		Foreground(fg).
-		PaddingLeft(1)
-
-	packageUnselectedStyle = lipgloss.NewStyle().
-		Foreground(dim).
-		PaddingLeft(1)
-
-	packageDescStyle = lipgloss.NewStyle().
-		Foreground(dim).
-		PaddingLeft(2)
-
-	helpStyle = lipgloss.NewStyle().
-		Foreground(dim).
-		MarginTop(1)
-
-	dividerStyle = lipgloss.NewStyle().
-		Foreground(subtle)
+	helpFrameStyle = lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(accent).
+		Padding(0, 1)
 }
 
 var (

@@ -284,6 +284,8 @@ func keyPress(s string) tea.KeyMsg {
 		return tea.KeyMsg{Type: tea.KeyEsc}
 	case "backspace":
 		return tea.KeyMsg{Type: tea.KeyBackspace}
+	case "ctrl+c":
+		return tea.KeyMsg{Type: tea.KeyCtrlC}
 	default:
 		return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)}
 	}
@@ -351,36 +353,40 @@ func TestS1LinesFitWidth(t *testing.T) {
 }
 
 // S2 — at height 24 the categories frame fits the screen and the list
-// scrolls with the cursor row visible and the help footer rendered.
+// scrolls with the cursor row visible and the status line rendered.
 func TestS2FrameFitsHeight24(t *testing.T) {
 	out := stripANSI(feed(t, DefaultCategories(), 80, 24).View())
 	if got := lineCount(out); got > 24 {
 		t.Errorf("categories frame at height 24: %d lines > 24", got)
 	}
-	if !strings.Contains(out, "↑↓ navigate") {
-		t.Error("help footer missing at height 24")
+	if !strings.Contains(out, "space toggle") {
+		t.Error("status line missing at height 24")
 	}
 	if !strings.Contains(out, "Groups selected: 5/5") {
-		t.Error("groups footer missing at height 24")
+		t.Error("groups counter missing at height 24")
 	}
 }
 
 func TestS2ListScrollsKeepingCursor(t *testing.T) {
-	m := feed(t, manyCategories(12), 80, 24,
-		"down", "down", "down", "down", "down", "down",
-		"down", "down", "down", "down", "down")
+	// The fixed chrome (header, three rules, description, status) costs six
+	// lines, so the 80x24 viewport shows 18 rows: 24 categories overflow it.
+	keys := make([]string, 23)
+	for i := range keys {
+		keys[i] = "down"
+	}
+	m := feed(t, manyCategories(24), 80, 24, keys...)
 	out := stripANSI(m.View())
-	if got := lineCount(out); got > 24 {
+	if got := lineCount(m.View()); got > 24 {
 		t.Errorf("scrolled frame at height 24: %d lines > 24", got)
 	}
-	if !strings.Contains(out, "Category 11") {
-		t.Error("cursor row (Category 11) not visible after scrolling")
+	if !strings.Contains(out, "Category 23") {
+		t.Error("cursor row (Category 23) not visible after scrolling")
 	}
 	if strings.Contains(out, "Category 00") {
 		t.Error("top of the list still visible; the list did not scroll")
 	}
-	if !strings.Contains(out, "↑↓ navigate") {
-		t.Error("help footer missing after scrolling")
+	if !strings.Contains(out, "space toggle") {
+		t.Error("status line missing after scrolling")
 	}
 }
 
@@ -401,41 +407,42 @@ func TestS2bAllDefaultCategoriesVisibleAt80x24(t *testing.T) {
 	}
 }
 
+// S17/S6b — the status line survives narrow widths, truncated if needed.
 func TestS6bHelpFooterSurvivesNarrowWidths(t *testing.T) {
 	for _, width := range []int{40, 60, 80} {
 		categories := stripANSI(feed(t, DefaultCategories(), width, 24).View())
-		if !strings.Contains(categories, "navigate") {
-			t.Errorf("%dx24 categories view lost its help footer: %q", width, categories)
+		if !strings.Contains(categories, "space toggle") {
+			t.Errorf("%dx24 categories view lost its status line: %q", width, categories)
 		}
 
 		m := feed(t, DefaultCategories(), width, 24, "enter")
 		detail := stripANSI(m.View())
-		if !strings.Contains(detail, "navigate") {
-			t.Errorf("%dx24 detail view lost its help footer: %q", width, detail)
+		if !strings.Contains(detail, "space toggle") {
+			t.Errorf("%dx24 detail view lost its status line: %q", width, detail)
 		}
 	}
 }
 
-func TestS3AdaptiveWordmark(t *testing.T) {
-	cases := []struct {
-		w, h      int
-		collapsed bool
-	}{
-		{40, 24, true}, {40, 50, true}, {60, 50, true}, {80, 24, true},
-		{99, 30, true}, {100, 24, true}, {200, 24, true},
-		{100, 30, false}, {140, 50, false}, {200, 50, false},
-	}
-	for _, tc := range cases {
+// S3, rewritten for direction A — the block-art banner and the bordered
+// header box are gone at every size: the header is one line starting with
+// the MOONARCH wordmark, and on wide terminals it carries the full context.
+func TestS3HeaderWordmarkDirectionA(t *testing.T) {
+	for _, tc := range []struct{ w, h int }{
+		{40, 24}, {40, 50}, {60, 50}, {80, 24},
+		{99, 30}, {100, 24}, {100, 30}, {140, 50}, {200, 50},
+	} {
 		out := stripANSI(feed(t, DefaultCategories(), tc.w, tc.h).View())
-		if tc.collapsed {
-			if !strings.Contains(out, "MOONARCH") {
-				t.Errorf("%dx%d: want collapsed MOONARCH wordmark", tc.w, tc.h)
-			}
-			if strings.Contains(out, "█") {
-				t.Errorf("%dx%d: block art should be collapsed", tc.w, tc.h)
-			}
-		} else if !strings.Contains(out, "███") {
-			t.Errorf("%dx%d: want full block art wordmark", tc.w, tc.h)
+		if !strings.Contains(out, "MOONARCH") {
+			t.Errorf("%dx%d: wordmark MOONARCH missing from the header", tc.w, tc.h)
+		}
+		if strings.Contains(out, "█") {
+			t.Errorf("%dx%d: block-art banner still renders", tc.w, tc.h)
+		}
+		if strings.Contains(out, "╭") || strings.Contains(out, "╰") {
+			t.Errorf("%dx%d: bordered header box still renders", tc.w, tc.h)
+		}
+		if tc.w >= 80 && !strings.Contains(out, "Arch Linux · Hyprland · Tokyo Night") {
+			t.Errorf("%dx%d: header context missing", tc.w, tc.h)
 		}
 	}
 }
@@ -471,39 +478,44 @@ func TestS4TruncatesOverflowingContent(t *testing.T) {
 	}
 }
 
-// S5 — the ─ dividers and the bordered header share one content width.
-func TestS5SharedContentWidth(t *testing.T) {
-	for _, name := range []string{"categories", "detail"} {
-		var out string
-		if name == "categories" {
-			out = feed(t, DefaultCategories(), 80, 50).View()
-		} else {
-			out = feed(t, DefaultCategories(), 80, 50, "enter").View()
-		}
-		divLen, boxLen := 0, 0
-		for _, line := range strings.Split(out, "\n") {
-			trimmed := strings.TrimSpace(stripANSI(line))
-			if trimmed == "" {
-				continue
+// S5/§3.5 — the header box is gone: exactly three full-width ─ rules per
+// screen (below the header, below the list, below the description) and no
+// rounded frame outside the ? help overlay.
+func TestS5RulesFullWidth(t *testing.T) {
+	for _, w := range []int{40, 80, 120} {
+		for _, name := range []string{"categories", "detail"} {
+			var out string
+			if name == "categories" {
+				out = feed(t, DefaultCategories(), w, 50).View()
+			} else {
+				out = feed(t, DefaultCategories(), w, 50, "enter").View()
 			}
-			switch {
-			case strings.Trim(trimmed, "─") == "":
-				divLen = utf8.RuneCountInString(trimmed)
-			case strings.HasPrefix(trimmed, "╭") && strings.HasSuffix(trimmed, "╮"):
-				boxLen = utf8.RuneCountInString(trimmed)
+			rules := 0
+			for i, line := range strings.Split(out, "\n") {
+				s := stripANSI(line)
+				if s == "" || strings.Trim(s, "─") != "" {
+					if strings.Contains(s, "╭") || strings.Contains(s, "╰") {
+						t.Errorf("%dx%d %s line %d: rounded frame outside the help overlay: %q", w, 50, name, i, s)
+					}
+					continue
+				}
+				rules++
+				if got := utf8.RuneCountInString(s); got != w {
+					t.Errorf("%dx%d %s line %d: rule is %d cells, want exactly the terminal width %d", w, 50, name, i, got, w)
+				}
 			}
-		}
-		if divLen == 0 || boxLen == 0 {
-			t.Fatalf("%s view: missing divider or bordered header", name)
-		}
-		if divLen != boxLen {
-			t.Errorf("%s view: divider width %d != header box width %d", name, divLen, boxLen)
+			if rules != 3 {
+				t.Errorf("%dx%d %s: %d rules, want exactly 3", w, 50, name, rules)
+			}
 		}
 	}
 }
 
-// S6 — keys, glyphs, the groups counter and the help footers stay as they are.
-func TestS6PreservedBehavior(t *testing.T) {
+// S8/D5 — one meaning per key: space toggles, enter opens, esc/h/backspace
+// go back, y confirms, q quits at categories, ctrl+c hard-quits anywhere,
+// and esc no longer quits at categories.
+func TestS8KeySemanticsDirectionA(t *testing.T) {
+	// Glyphs and the counter stay.
 	out := stripANSI(feed(t, DefaultCategories(), 80, 50).View())
 	if !strings.Contains(out, "☑") || !strings.Contains(out, "◐") {
 		t.Error("want ☑ and ◐ glyphs in categories view")
@@ -530,32 +542,226 @@ func TestS6PreservedBehavior(t *testing.T) {
 		t.Errorf("up/k: cursor = %d, want 1", m.cursor)
 	}
 
-	// enter / esc / h / backspace navigation.
+	// enter opens the detail; esc/h/backspace go back.
 	if m := feed(t, DefaultCategories(), 80, 50, "enter"); m.state != stateDetail {
 		t.Error("enter: want detail view")
 	}
-	if m := feed(t, DefaultCategories(), 80, 50, "enter", "esc"); m.state != stateCategories {
-		t.Error("esc: want categories view")
-	}
-	if m := feed(t, DefaultCategories(), 80, 50, "enter", "h"); m.state != stateCategories {
-		t.Error("h: want categories view")
-	}
-	if m := feed(t, DefaultCategories(), 80, 50, "enter", "backspace"); m.state != stateCategories {
-		t.Error("backspace: want categories view")
+	for _, k := range []string{"esc", "h", "backspace"} {
+		if m := feed(t, DefaultCategories(), 80, 50, "enter", k); m.state != stateCategories {
+			t.Errorf("%s from detail: want categories view", k)
+		}
 	}
 
-	// y confirms; esc cancels with an empty result.
+	// y confirms.
 	confirmed := feed(t, DefaultCategories(), 80, 50, "y")
 	if confirmed.result == nil || len(confirmed.result.Groups) != 5 {
 		t.Errorf("y: want 5 selected groups, got %+v", confirmed.result)
 	}
-	canceled := feed(t, DefaultCategories(), 80, 50, "esc")
-	if canceled.result == nil || len(canceled.result.Groups) != 0 {
-		t.Error("esc: want empty cancel result")
+
+	// q quits at the categories screen with an empty (cancel) result.
+	q := feed(t, DefaultCategories(), 80, 50, "q")
+	if q.state != stateDone || q.result == nil || len(q.result.Groups) != 0 {
+		t.Errorf("q: want quit with empty result, got state %v result %+v", q.state, q.result)
 	}
 
-	// Help footers.
-	if out := stripANSI(feed(t, DefaultCategories(), 80, 50, "enter").View()); !strings.Contains(out, "esc/h back") {
-		t.Error("detail view: help footer missing")
+	// esc at categories is no longer a quit (D5): the state is unchanged and
+	// no result is produced.
+	esc := feed(t, DefaultCategories(), 80, 50, "esc")
+	if esc.state != stateCategories || esc.result != nil {
+		t.Errorf("esc at categories: want a no-op, got state %v result %+v", esc.state, esc.result)
+	}
+
+	// ctrl+c hard-quits from both screens with an empty result.
+	for _, keys := range [][]string{{"ctrl+c"}, {"enter", "ctrl+c"}} {
+		m := feed(t, DefaultCategories(), 80, 50, keys...)
+		if m.state != stateDone || m.result == nil || len(m.result.Groups) != 0 {
+			t.Errorf("ctrl+c after %v: want quit with empty result, got state %v result %+v", keys, m.state, m.result)
+		}
+	}
+}
+
+// S7 — exactly one header line with the groups counter and exactly one
+// status line per interactive screen.
+func TestS7OneHeaderOneStatus(t *testing.T) {
+	cats := stripANSI(feed(t, DefaultCategories(), 80, 24).View())
+	if got := strings.Count(cats, "Groups selected: 5/5"); got != 1 {
+		t.Errorf("categories: 'Groups selected: 5/5' renders %d times, want exactly 1", got)
+	}
+	if got := strings.Count(cats, "space toggle · enter open · y install · q quit · ? help"); got != 1 {
+		t.Errorf("categories: status line renders %d times, want exactly 1", got)
+	}
+
+	detail := stripANSI(feed(t, DefaultCategories(), 80, 24, "enter").View())
+	if got := strings.Count(detail, "space toggle · esc back · ? help"); got != 1 {
+		t.Errorf("detail: status line renders %d times, want exactly 1", got)
+	}
+}
+
+// T2 — the direction A acceptance shape at 80x24 (§4, direction A mockup):
+// header + rule, five rows with right-aligned real counts, rule, description
+// block, rule, status line.
+func TestT2MockupShapeAt80x24(t *testing.T) {
+	out := stripANSI(feed(t, DefaultCategories(), 80, 24).View())
+	lines := strings.Split(out, "\n")
+	if got := len(lines); got != 11 {
+		t.Fatalf("80x24 categories frame is %d lines, want the mockup's 11", got)
+	}
+
+	for _, idx := range []int{1, 7, 9} {
+		if lines[idx] != strings.Repeat("─", 80) {
+			t.Errorf("line %d is not a full-width rule: %q", idx, lines[idx])
+		}
+	}
+
+	// Header: wordmark + context left, groups counter right-aligned.
+	if !strings.HasPrefix(lines[0], "MOONARCH · Arch Linux · Hyprland · Tokyo Night") {
+		t.Errorf("header left is not wordmark + context: %q", lines[0])
+	}
+	if !strings.HasSuffix(lines[0], "Groups selected: 5/5") {
+		t.Errorf("header right is not the groups counter: %q", lines[0])
+	}
+
+	// Rows: cursor slot, state glyph, title, count right-aligned to column 80.
+	wantCounts := []string{"10/10", "6/8", "8/8", "4/4", "2/2"}
+	wantTitles := []string{"Hyprland Desktop Environment", "Development Tools", "CLI Utilities", "Theming & Appearance", "Hyprland Plugins (hyprpm)"}
+	for i, want := range wantCounts {
+		row := lines[2+i]
+		if !strings.HasPrefix(row, " ") || !strings.Contains(row, wantTitles[i]) {
+			t.Errorf("row %d: want margin + slot + %q, got %q", i, wantTitles[i], row)
+		}
+		if !strings.HasSuffix(row, want) {
+			t.Errorf("row %d: count %q not right-aligned (row %q)", i, want, row)
+		}
+		if got := utf8.RuneCountInString(row); got != 80 {
+			t.Errorf("row %d: %d cells, want 80", i, got)
+		}
+	}
+	if !strings.HasPrefix(lines[2], " › ☑ Hyprland Desktop Environment") {
+		t.Errorf("cursor row is not ' › ☑ <title>': %q", lines[2])
+	}
+	// Non-cursor rows indent by the cursor slot. Development Tools is 6/8,
+	// so under D2 it renders ◐ where the mockup printed ☑.
+	wantGlyphs := []string{"◐", "☑", "☑", "☑"}
+	for i, want := range wantGlyphs {
+		if !strings.HasPrefix(lines[3+i], "   "+want) {
+			t.Errorf("row %d: non-cursor rows must indent by the cursor slot: %q", i+1, lines[3+i])
+		}
+	}
+
+	// Description block: the cursor row's description, between two rules.
+	if !strings.HasPrefix(lines[8], " Window manager, status bar, launcher, notifications, and desktop integration.") {
+		t.Errorf("description block wrong: %q", lines[8])
+	}
+
+	// Status line.
+	if !strings.HasPrefix(lines[10], " space toggle · enter open · y install · q quit · ? help") {
+		t.Errorf("status line wrong: %q", lines[10])
+	}
+}
+
+// T2/S6 — the frame line count is identical whether the cursor sits on the
+// first row or the last, and whether a category is toggled or not; same for
+// the detail view.
+func TestS6FrameInvariantUnderCursorAndToggles(t *testing.T) {
+	base := lineCount(feed(t, DefaultCategories(), 80, 24).View())
+	for _, keys := range [][]string{
+		{"down"},
+		{"down", "down", "down", "down"},
+		{"down", "space"},
+		{"down", "space", "space", "up", "up"},
+	} {
+		got := lineCount(feed(t, DefaultCategories(), 80, 24, keys...).View())
+		if got != base {
+			t.Errorf("after %v: frame is %d lines, want the invariant %d", keys, got, base)
+		}
+	}
+
+	detailBase := lineCount(feed(t, DefaultCategories(), 80, 24, "enter").View())
+	for _, keys := range [][]string{
+		{"down"},
+		{"down", "down", "down", "down", "down", "down", "down", "down", "down"},
+		{"down", "space"},
+	} {
+		full := append([]string{"enter"}, keys...)
+		got := lineCount(feed(t, DefaultCategories(), 80, 24, full...).View())
+		if got != detailBase {
+			t.Errorf("detail after %v: frame is %d lines, want the invariant %d", keys, got, detailBase)
+		}
+	}
+}
+
+// T2 — the detail view follows the same system at 80x24: one-line header
+// with the category title and its count, state-glyph rows, description
+// block, status line.
+func TestT2DetailViewAt80x24(t *testing.T) {
+	out := stripANSI(feed(t, DefaultCategories(), 80, 24, "enter").View())
+	lines := strings.Split(out, "\n")
+	if got := len(lines); got != 16 { // 6 chrome lines + 10 packages
+		t.Fatalf("80x24 detail frame is %d lines, want 16", got)
+	}
+	if !strings.HasPrefix(lines[0], "Hyprland Desktop Environment") {
+		t.Errorf("detail header left is not the category title: %q", lines[0])
+	}
+	if !strings.HasSuffix(lines[0], "10/10") {
+		t.Errorf("detail header right is not the category count: %q", lines[0])
+	}
+	for _, idx := range []int{1, 12, 14} {
+		if lines[idx] != strings.Repeat("─", 80) {
+			t.Errorf("detail line %d is not a full-width rule: %q", idx, lines[idx])
+		}
+	}
+	if !strings.HasPrefix(lines[2], " › ☑ hyprland") {
+		t.Errorf("detail cursor row wrong: %q", lines[2])
+	}
+	for i := 1; i < 10; i++ {
+		if !strings.HasPrefix(lines[2+i], "   ☑") {
+			t.Errorf("detail row %d: non-cursor rows must indent by the cursor slot: %q", i, lines[2+i])
+		}
+	}
+	if !strings.HasPrefix(lines[13], " Dynamic tiling Wayland compositor") {
+		t.Errorf("detail description block wrong: %q", lines[13])
+	}
+	if !strings.HasPrefix(lines[15], " space toggle · esc back · ? help") {
+		t.Errorf("detail status line wrong: %q", lines[15])
+	}
+}
+
+// S9 — ? opens the only framed surface, a rounded frame listing the keys of
+// the current screen; pressing ? again restores the previous frame
+// byte-identically (raw and ANSI-stripped).
+func TestS9HelpOverlayRoundTrip(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		openKeys   []string
+		wantSubstr string
+	}{
+		{"categories", nil, "toggle category"},
+		{"detail", []string{"enter"}, "back to categories"},
+	} {
+		before := feed(t, DefaultCategories(), 80, 24, tc.openKeys...).View()
+		openKeys := append(append([]string{}, tc.openKeys...), "?")
+		open := feed(t, DefaultCategories(), 80, 24, openKeys...).View()
+		if !strings.Contains(open, "╭") || !strings.Contains(open, "╰") {
+			t.Errorf("%s: help overlay is not a rounded frame: %q", tc.name, stripANSI(open))
+		}
+		if !strings.Contains(stripANSI(open), tc.wantSubstr) {
+			t.Errorf("%s: help overlay does not list the screen's keys (%q): %q", tc.name, tc.wantSubstr, stripANSI(open))
+		}
+		if got := lineCount(open); got > 24 {
+			t.Errorf("%s: help overlay is %d lines > 24", tc.name, got)
+		}
+		for i, line := range strings.Split(open, "\n") {
+			if lw := lipgloss.Width(stripANSI(line)); lw > 80 {
+				t.Errorf("%s: overlay line %d width %d > 80", tc.name, i, lw)
+			}
+		}
+		closeKeys := append(openKeys, "?")
+		after := feed(t, DefaultCategories(), 80, 24, closeKeys...).View()
+		if after != before {
+			t.Errorf("%s: closing the overlay changed the frame byte-wise:\nwant %q\ngot  %q", tc.name, before, after)
+		}
+		if stripANSI(after) != stripANSI(before) {
+			t.Errorf("%s: closing the overlay changed the stripped frame", tc.name)
+		}
 	}
 }
