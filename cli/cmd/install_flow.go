@@ -68,8 +68,8 @@ func printDeferredHyprlandPluginsNotice(w io.Writer, groups []string) {
 			continue
 		}
 		fmt.Fprintln(w, "")
-		fmt.Fprintln(w, "⚠️  Los plugins de Hyprland quedaron diferidos.")
-		fmt.Fprintln(w, "    Iniciá Hyprland y ejecutá moonarch-cli plugins para instalarlos.")
+		fmt.Fprintln(w, "Hyprland plugins were deferred.")
+		fmt.Fprintln(w, "    Start Hyprland and run moonarch-cli plugins to install them.")
 		return
 	}
 }
@@ -87,24 +87,24 @@ func askGPUVendor(input io.Reader, output io.Writer) (plan.GPUVendor, error) {
 	reader := bufio.NewReader(input)
 	for {
 		fmt.Fprintln(output, "")
-		fmt.Fprintln(output, "¿Qué GPU tiene esta máquina?")
+		fmt.Fprintln(output, "Which GPU does this machine have?")
 		fmt.Fprintln(output, "  1) AMD")
 		fmt.Fprintln(output, "  2) NVIDIA")
 		fmt.Fprintln(output, "  3) Intel")
-		fmt.Fprintln(output, "  4) ninguna")
-		fmt.Fprint(output, "Respuesta [1-4]: ")
+		fmt.Fprintln(output, "  4) none")
+		fmt.Fprint(output, "Answer [1-4]: ")
 		line, err := reader.ReadString('\n')
 		if vendor, ok := plan.ParseGPUVendor(line); ok {
 			return vendor, nil
 		}
 		if strings.TrimSpace(line) != "" {
-			fmt.Fprintf(output, "Respuesta inválida: %q\n", strings.TrimSpace(line))
+			fmt.Fprintf(output, "Invalid answer: %q\n", strings.TrimSpace(line))
 		}
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return "", fmt.Errorf("respuesta del vendor de GPU: entrada terminada sin respuesta")
+				return "", fmt.Errorf("GPU vendor answer: input ended without an answer")
 			}
-			return "", fmt.Errorf("leer vendor de GPU: %w", err)
+			return "", fmt.Errorf("read GPU vendor: %w", err)
 		}
 	}
 }
@@ -515,7 +515,7 @@ func runMissingCloneInstall(cmd *cobra.Command, deps installDependencies, vendor
 	} else {
 		seleneOutcome = installer.SeleneOutcome{
 			State: installer.SeleneSkipped,
-			Note:  "la fase de configuración no se completó; el paso de la shell no se ejecutó",
+			Note:  "the configuration phase did not complete; the shell step did not run",
 		}
 	}
 

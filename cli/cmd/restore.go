@@ -132,13 +132,13 @@ func restoreCandidates(inv *transaction.Inventory) ([]restoreCandidate, error) {
 
 var restoreCmd = &cobra.Command{
 	Use:   "restore",
-	Short: "Restaura archivos desde los backups de una instalación",
+	Short: "Restore files from an installation's backups",
 	RunE:  runRestore,
 }
 
 func init() {
 	rootCmd.AddCommand(restoreCmd)
-	restoreCmd.Flags().String("run", "", "ID del run a restaurar (por defecto se elige interactivamente)")
+	restoreCmd.Flags().String("run", "", "ID of the run to restore (chosen interactively by default)")
 }
 
 func runRestore(cmd *cobra.Command, _ []string) error {
@@ -168,7 +168,7 @@ func runRestore(cmd *cobra.Command, _ []string) error {
 				fmt.Sprintf("%s (%d targets)", r.ID, r.Targets), r.ID))
 		}
 		if err := huh.NewSelect[string]().
-			Title("Seleccioná un run").
+			Title("Select a run").
 			Options(opts...).
 			Value(&runID).
 			Run(); err != nil {
@@ -193,22 +193,22 @@ func runRestore(cmd *cobra.Command, _ []string) error {
 		label := c.Entry.Target.Destination
 		switch {
 		case c.Removal:
-			label += " (sin backup — se eliminará)"
+			label += " (no backup — it will be removed)"
 		case c.Modified:
-			label += " (modificado)"
+			label += " (modified)"
 		}
 		labels = append(labels, huh.NewOption(label, i))
 	}
 	var selected []int
 	if err := huh.NewMultiSelect[int]().
-		Title("Targets a restaurar").
+		Title("Targets to restore").
 		Options(labels...).
 		Value(&selected).
 		Run(); err != nil {
 		return err
 	}
 	if len(selected) == 0 {
-		fmt.Fprintln(out, "No se seleccionó ningún target.")
+		fmt.Fprintln(out, "No target was selected.")
 		return nil
 	}
 
@@ -221,26 +221,26 @@ func runRestore(cmd *cobra.Command, _ []string) error {
 	if modified > 0 {
 		var confirm bool
 		if err := huh.NewConfirm().
-			Title(fmt.Sprintf("%d target(s) fueron modificados después de la instalación y serán pisados. ¿Continuar?", modified)).
+			Title(fmt.Sprintf("%d target(s) were modified after installation and will be overwritten. Continue?", modified)).
 			Value(&confirm).
 			Run(); err != nil {
 			return err
 		}
 		if !confirm {
-			fmt.Fprintln(out, "Restauración cancelada.")
+			fmt.Fprintln(out, "Restore cancelled.")
 			return nil
 		}
 	}
 
 	var confirmAll bool
 	if err := huh.NewConfirm().
-		Title(fmt.Sprintf("¿Restaurar %d target(s)?", len(selected))).
+		Title(fmt.Sprintf("Restore %d target(s)?", len(selected))).
 		Value(&confirmAll).
 		Run(); err != nil {
 		return err
 	}
 	if !confirmAll {
-		fmt.Fprintln(out, "Restauración cancelada.")
+		fmt.Fprintln(out, "Restore cancelled.")
 		return nil
 	}
 
@@ -257,7 +257,7 @@ func runRestore(cmd *cobra.Command, _ []string) error {
 		if err := tx.RestoreTarget(tgt); err != nil {
 			return fmt.Errorf("restaurar %s: %w", tgt.Destination, err)
 		}
-		fmt.Fprintf(out, "restaurado %s\n", tgt.Destination)
+		fmt.Fprintf(out, "restored %s\n", tgt.Destination)
 	}
 	return nil
 }

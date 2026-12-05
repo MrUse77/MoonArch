@@ -941,9 +941,16 @@ func TestRepositoryLocator_AbsenceIsNotAnError(t *testing.T) {
 func TestPrintDeferredHyprlandPluginsNotice(t *testing.T) {
 	var out bytes.Buffer
 	printDeferredHyprlandPluginsNotice(&out, []string{plan.GroupPlugins})
-	for _, want := range []string{"Hyprland", "moonarch-cli plugins", "Iniciá Hyprland"} {
+	for _, want := range []string{"Hyprland", "moonarch-cli plugins", "Hyprland plugins were deferred.", "    Start Hyprland and run moonarch-cli plugins to install them."} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("deferred notice missing %q: %s", want, out.String())
+		}
+	}
+	// S14: the notice is plain English text; the emoji and the old Spanish
+	// wording render nowhere.
+	for _, banned := range []string{"⚠", "Los plugins", "Iniciá", "diferidos"} {
+		if strings.Contains(out.String(), banned) {
+			t.Errorf("deferred notice still contains %q: %s", banned, out.String())
 		}
 	}
 
@@ -951,5 +958,59 @@ func TestPrintDeferredHyprlandPluginsNotice(t *testing.T) {
 	printDeferredHyprlandPluginsNotice(&out, []string{plan.GroupCLI})
 	if out.Len() != 0 {
 		t.Fatalf("notice for non-plugin selection = %q, want empty", out.String())
+	}
+}
+
+// S14: the vendor prompt renders in English and reports the invalid answer
+// before re-prompting. The loop behaviour (invalid answer re-prompts, valid
+// answer accepted) is exercised by TestAskGPUVendor_Answers; this test pins
+// the rendered screen strings.
+func TestAskGPUVendor_PromptStrings(t *testing.T) {
+	out := &bytes.Buffer{}
+	vendor, err := askGPUVendor(strings.NewReader("banana\nintel\n"), out)
+	if err != nil {
+		t.Fatalf("askGPUVendor error = %v", err)
+	}
+	if vendor != plan.GPUVendorIntel {
+		t.Errorf("vendor = %q, want %q", vendor, plan.GPUVendorIntel)
+	}
+	for _, want := range []string{
+		"Which GPU does this machine have?",
+		"  1) AMD",
+		"  2) NVIDIA",
+		"  3) Intel",
+		"  4) none",
+		"Answer [1-4]: ",
+		`Invalid answer: "banana"`,
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("vendor prompt missing %q: %s", want, out.String())
+		}
+	}
+	// The prompt is asked twice: once before the invalid answer, once after
+	// the re-prompt.
+	if got := strings.Count(out.String(), "Which GPU does this machine have?"); got != 2 {
+		t.Errorf("prompt asked %d times, want 2 (invalid answer re-prompts): %s", got, out.String())
+	}
+	for _, banned := range []string{"¿", "ninguna", "Respuesta"} {
+		if strings.Contains(out.String(), banned) {
+			t.Errorf("vendor prompt still contains %q: %s", banned, out.String())
+		}
+	}
+}
+
+// The prompt never invents an answer: a blank line followed by EOF is an
+// error, not a silent default, and the error is reported in English.
+func TestAskGPUVendor_BlankInputThenEOFIsError(t *testing.T) {
+	out := &bytes.Buffer{}
+	vendor, err := askGPUVendor(strings.NewReader("\n"), out)
+	if err == nil {
+		t.Fatalf("blank input returned vendor %q instead of an error", vendor)
+	}
+	if vendor != "" {
+		t.Errorf("blank input returned vendor %q", vendor)
+	}
+	if !strings.Contains(err.Error(), "input ended without an answer") {
+		t.Errorf("EOF error does not state the missing answer: %v", err)
 	}
 }
