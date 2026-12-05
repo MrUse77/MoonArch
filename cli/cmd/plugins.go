@@ -58,7 +58,7 @@ func requireHyprlandInstanceSignature(lookupEnv func(string) (string, bool)) err
 		lookupEnv = os.LookupEnv
 	}
 	if value, ok := lookupEnv(hyprlandInstanceSignatureEnv); !ok || value == "" {
-		return errors.New("HYPRLAND_INSTANCE_SIGNATURE no está disponible; iniciá Hyprland y reintentá con moonarch-cli plugins")
+		return errors.New("HYPRLAND_INSTANCE_SIGNATURE is not available; start Hyprland and retry with moonarch-cli plugins")
 	}
 	return nil
 }
@@ -85,7 +85,7 @@ func runPluginsWithDeps(cmd *cobra.Command, deps pluginsDependencies, selected [
 	rpt, aborted, err := ui.RunWithContext(ctx, pluginPlan, deps.executor, deps.input, deps.out, deps.programRunner)
 	if aborted {
 		if deps.out != nil {
-			fmt.Fprintln(deps.out, "Instalación de plugins cancelada.")
+			fmt.Fprintln(deps.out, "Plugin installation cancelled.")
 		}
 		return nil
 	}
@@ -97,13 +97,14 @@ func runPluginsWithDeps(cmd *cobra.Command, deps pluginsDependencies, selected [
 
 var pluginsCmd = &cobra.Command{
 	Use:   "plugins",
-	Short: "Instala los plugins de Hyprland con hyprpm",
-	Long: `Instala y habilita los plugins de Hyprland en una sesión activa.
+	Short: "Install the Hyprland plugins with hyprpm",
+	Long: `Install and enable the Hyprland plugins in an active session.
 
-Primero iniciá Hyprland y luego revisá el plan antes de confirmar la ejecución.
+Start Hyprland first, then review the plan before confirming execution.
 
-Sin el flag --only se instalan todos los plugins del catálogo (hyprbars y
-split-monitor-workspaces); con --only elegís uno o más, p. ej. --only hyprbars.`,
+Without the --only flag all plugins in the catalog are installed (hyprbars
+and split-monitor-workspaces); with --only you pick one or more, e.g.
+--only hyprbars.`,
 	RunE: runPlugins,
 }
 
@@ -117,6 +118,6 @@ func runPlugins(cmd *cobra.Command, _ []string) error {
 
 func init() {
 	pluginsCmd.Flags().StringSlice(onlyPluginsFlag, nil,
-		"Plugins a instalar. Por defecto instala todos los plugins; ejemplo: --only hyprbars o --only hyprbars,split-monitor-workspaces")
+		"Plugins to install. All plugins are installed by default; example: --only hyprbars or --only hyprbars,split-monitor-workspaces")
 	rootCmd.AddCommand(pluginsCmd)
 }

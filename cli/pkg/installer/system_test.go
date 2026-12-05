@@ -1,6 +1,9 @@
 package installer
 
 import (
+	"bytes"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -280,5 +283,372 @@ func TestExternalActions_RepositoryAndHomeScopedCommands(t *testing.T) {
 		if !found[name] {
 			t.Errorf("action %q not found", name)
 		}
+	}
+}
+
+// captureInstallerOutput pipes os.Stdout and os.Stderr, swaps the package
+// output writer and the command boundary, runs fn, and returns what the user
+// would see. Both real streams must come back empty: the same technique
+// progress_test.go uses for the executor.
+func captureInstallerOutput(t *testing.T, fn func()) string {
+	t.Helper()
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedOut, savedErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = stdoutW, stderrW
+
+	var buf strings.Builder
+	outRestore := SetOutput(&buf)
+	runRestore := setCommandRunner(func(commandSpec) error { return nil })
+
+	fn()
+
+	os.Stdout, os.Stderr = savedOut, savedErr
+	runRestore()
+	outRestore()
+	stdoutW.Close()
+	stderrW.Close()
+	var leakedOut, leakedErr bytes.Buffer
+	_, err = io.Copy(&leakedOut, stdoutR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = io.Copy(&leakedErr, stderrR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdoutR.Close()
+	stderrR.Close()
+	if leakedOut.Len() != 0 || leakedErr.Len() != 0 {
+		t.Fatalf("progress leaked to the real streams: stdout %q stderr %q", leakedOut.String(), leakedErr.String())
+	}
+	return buf.String()
+}
+
+// stubPathBinaries puts exit-0 stub executables on PATH so LookPath-based
+// detection sees them while the swapped command boundary keeps them from
+// ever running.
+func stubPathBinaries(t *testing.T, names ...string) {
+	t.Helper()
+	binDir := t.TempDir()
+	for _, name := range names {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir)
+}
+
+// assertEnglishProgress checks the captured progress for the expected lines
+// and rejects Spanish text and emoji: S14 extended to the installer's own
+// output (glyph vocabulary §3: no emoji; ✓ is the shipped progress marker).
+func assertEnglishProgress(t *testing.T, got string, want []string) {
+	t.Helper()
+	for _, line := range want {
+		if !strings.Contains(got, line) {
+			t.Errorf("progress missing %q:\n%s", line, got)
+		}
+	}
+	for _, banned := range []string{"✅", "á", "é", "í", "ó", "ú", "ñ", "¿", "¡"} {
+		if strings.Contains(got, banned) {
+			t.Errorf("progress contains banned %q:\n%s", banned, got)
+		}
+	}
+}
+
+// TestLegacyInstallers_ProgressGoesToSwappedWriterInEnglish proves the
+// seam: every user-facing progress line lands on the swapped writer in
+// English, and os.Stdout/os.Stderr stay empty.
+func TestLegacyInstallers_ProgressGoesToSwappedWriterInEnglish(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T)
+		call  func() error
+		want  []string
+	}{
+		{
+			name: "SetupShell",
+			setup: func(t *testing.T) {
+				stubPathBinaries(t, "zsh")
+				t.Setenv("SHELL", "/bin/other-shell")
+			},
+			call: SetupShell,
+			want: []string{
+				"Changing default shell to zsh...",
+				"Shell changed to zsh. Restart your session for it to take effect.",
+			},
+		},
+		{
+			name: "UpdateAndInstallBase",
+			call: UpdateAndInstallBase,
+			want: []string{"Updating system and installing base-devel and git..."},
+		},
+		{
+			name:  "InstallParu already installed",
+			setup: func(t *testing.T) { stubPathBinaries(t, "paru") },
+			call:  InstallParu,
+			want:  []string{"paru is already installed."},
+		},
+		{
+			name: "InstallFontsAndCursors",
+			setup: func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				repo := t.TempDir()
+				for _, asset := range []string{"fonts", "icons"} {
+					dir := filepath.Join(repo, "assets", asset)
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(filepath.Join(dir, "sample"), []byte("x"), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("DOTFILES_TEST_DIR", repo)
+			},
+			call: func() error {
+				repo := os.Getenv("DOTFILES_TEST_DIR")
+				return InstallFontsAndCursors(repo)
+			},
+			want: []string{"Installing fonts and cache...", "Installing cursor theme..."},
+		},
+		{
+			name: "EnableServices",
+			call: EnableServices,
+			want: []string{"Enabling services..."},
+		},
+		{
+			name: "SetupEnvVars",
+			call: SetupEnvVars,
+			want: []string{
+				"Configuring environment variables in /etc/profile.d/...",
+				"✓ Environment variables configured.",
+			},
+		},
+		{
+			name: "InitSubmodules",
+			call: func() error { return InitSubmodules(t.TempDir()) },
+			want: []string{
+				"Initializing Git submodules...",
+				"✓ Submodules initialized.",
+			},
+		},
+		{
+			name: "EnsureZshDirs",
+			setup: func(t *testing.T) {
+				t.Setenv("HOME", t.TempDir())
+			},
+			call: EnsureZshDirs,
+			want: []string{"✓ Directory ~/.config/zsh is ready."},
+		},
+		{
+			name: "EnableSSHAgent",
+			call: EnableSSHAgent,
+			want: []string{
+				"Enabling ssh-agent via systemd --user...",
+				"✓ SSH agent enabled. Restart your session for it to take effect.",
+			},
+		},
+		{
+			name: "ApplyGSettings",
+			call: ApplyGSettings,
+			want: []string{"Applying GTK themes via gsettings..."},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.setup != nil {
+				tt.setup(t)
+			}
+			var callErr error
+			got := captureInstallerOutput(t, func() {
+				callErr = tt.call()
+			})
+			if callErr != nil {
+				t.Fatalf("%s error = %v", tt.name, callErr)
+			}
+			assertEnglishProgress(t, got, tt.want)
+		})
+	}
+}
+
+// Triangulation: the error strings the helpers produce are English too, and
+// they follow the same seam.
+func TestLegacyInstallers_ErrorPathsAreEnglish(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T)
+		call  func() error
+		want  []string
+	}{
+		{
+			name: "InstallFontsAndCursors font cache failure",
+			setup: func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				repo := t.TempDir()
+				for _, asset := range []string{"fonts", "icons"} {
+					dir := filepath.Join(repo, "assets", asset)
+					if err := os.MkdirAll(dir, 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				t.Setenv("DOTFILES_TEST_DIR", repo)
+			},
+			call: func() error {
+				return InstallFontsAndCursors(os.Getenv("DOTFILES_TEST_DIR"))
+			},
+			want: []string{"error updating font cache: boom"},
+		},
+		{
+			name: "SetupShell chsh failure",
+			setup: func(t *testing.T) {
+				stubPathBinaries(t, "zsh")
+				t.Setenv("SHELL", "/bin/other-shell")
+			},
+			call: SetupShell,
+			want: []string{"error changing shell: boom"},
+		},
+		{
+			name: "SetupEnvVars tee failure",
+			call: SetupEnvVars,
+			want: []string{"error writing /etc/profile.d/", "boom"},
+		},
+		{
+			name: "InitSubmodules failure",
+			call: func() error { return InitSubmodules(t.TempDir()) },
+			want: []string{"error initializing submodules: boom"},
+		},
+		{
+			name: "EnableSSHAgent service failure",
+			call: EnableSSHAgent,
+			want: []string{"error enabling ssh-agent.service: boom"},
+		},
+		{
+			name: "ApplyGSettings failure",
+			call: ApplyGSettings,
+			want: []string{"error configuring gsettings gtk-theme: boom"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.setup != nil {
+				tt.setup(t)
+			}
+			var callErr error
+			// The failing boundary replaces the succeeding one
+			// captureInstallerOutput would install.
+			restore := setCommandRunner(func(commandSpec) error { return errors.New("boom") })
+			defer restore()
+			stdoutR, stdoutW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			stderrR, stderrW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			savedOut, savedErr := os.Stdout, os.Stderr
+			os.Stdout, os.Stderr = stdoutW, stderrW
+			var buf strings.Builder
+			outRestore := SetOutput(&buf)
+			callErr = tt.call()
+			os.Stdout, os.Stderr = savedOut, savedErr
+			outRestore()
+			stdoutW.Close()
+			stderrW.Close()
+			var leakedOut, leakedErr bytes.Buffer
+			_, _ = io.Copy(&leakedOut, stdoutR)
+			_, _ = io.Copy(&leakedErr, stderrR)
+			stdoutR.Close()
+			stderrR.Close()
+			if leakedOut.Len() != 0 || leakedErr.Len() != 0 {
+				t.Fatalf("progress leaked to the real streams: stdout %q stderr %q", leakedOut.String(), leakedErr.String())
+			}
+			if callErr == nil {
+				t.Fatalf("%s expected an error", tt.name)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(callErr.Error(), want) {
+					t.Errorf("error %q missing %q", callErr.Error(), want)
+				}
+			}
+			assertEnglishProgress(t, buf.String(), nil)
+		})
+	}
+}
+
+// The default writer is os.Stdout: with no SetOutput swap, the progress line
+// reaches the real stdout and never stderr.
+func TestLegacyInstallers_DefaultWriterIsStdout(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedOut, savedErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = stdoutW, stderrW
+	callErr := EnsureZshDirs()
+	os.Stdout, os.Stderr = savedOut, savedErr
+	if callErr != nil {
+		t.Fatalf("EnsureZshDirs error = %v", callErr)
+	}
+	stdoutW.Close()
+	stderrW.Close()
+	var out, errOut bytes.Buffer
+	_, _ = io.Copy(&out, stdoutR)
+	_, _ = io.Copy(&errOut, stderrR)
+	stdoutR.Close()
+	stderrR.Close()
+	if !strings.Contains(out.String(), "✓ Directory ~/.config/zsh is ready.") {
+		t.Fatalf("default writer must be os.Stdout, got %q", out.String())
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("stderr received %q", errOut.String())
+	}
+}
+
+// A nil writer silences every line: nothing reaches the real streams.
+func TestLegacyInstallers_NilWriterSilences(t *testing.T) {
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedOut, savedErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = stdoutW, stderrW
+	outRestore := SetOutput(nil)
+	runRestore := setCommandRunner(func(commandSpec) error { return nil })
+	callErr := UpdateAndInstallBase()
+	os.Stdout, os.Stderr = savedOut, savedErr
+	runRestore()
+	outRestore()
+	stdoutW.Close()
+	stderrW.Close()
+	var out, errOut bytes.Buffer
+	_, _ = io.Copy(&out, stdoutR)
+	_, _ = io.Copy(&errOut, stderrR)
+	stdoutR.Close()
+	stderrR.Close()
+	if callErr != nil {
+		t.Fatalf("UpdateAndInstallBase error = %v", callErr)
+	}
+	if out.Len() != 0 || errOut.Len() != 0 {
+		t.Fatalf("nil writer must silence output: stdout %q stderr %q", out.String(), errOut.String())
 	}
 }

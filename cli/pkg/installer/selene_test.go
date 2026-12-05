@@ -215,6 +215,9 @@ func TestSeleneInstallerRejectsPrereleaseOnlyLatestResponse(t *testing.T) {
 	if !strings.Contains(err.Error(), "prerelease") {
 		t.Fatalf("error must name the prerelease reason: %v", err)
 	}
+	if !strings.Contains(err.Error(), "a stable release is required") {
+		t.Fatalf("error must require a stable release: %v", err)
+	}
 	if !strings.Contains(err.Error(), "https://api.github.com/repos/MrUse77/Selene-Shell/releases/latest") {
 		t.Fatalf("error must name the API URL: %v", err)
 	}
@@ -267,7 +270,7 @@ func TestSeleneInstallerSurfacesInstallScriptFailureVerbatim(t *testing.T) {
 	if !strings.Contains(err.Error(), "Selene: quickshell no está instalado o es anterior a 0.3.2\n") {
 		t.Fatalf("their diagnostic must pass through verbatim: %v", err)
 	}
-	if !strings.Contains(err.Error(), "install.sh de Selene falló") {
+	if !strings.Contains(err.Error(), "Selene install.sh failed") {
 		t.Fatalf("error must say which step failed: %v", err)
 	}
 }
@@ -333,7 +336,7 @@ func TestSeleneInstallerWarnsButSucceedsWhenMarkerAbsent(t *testing.T) {
 	if outcome.MarkerNote == "" {
 		t.Fatal("a missing marker must be reported with the agreed warning")
 	}
-	if !strings.Contains(outcome.MarkerNote, "actualizador propio de Selene") {
+	if !strings.Contains(outcome.MarkerNote, "Selene's own updater") {
 		t.Fatalf("warning must carry the agreed meaning: %q", outcome.MarkerNote)
 	}
 }
@@ -364,7 +367,7 @@ func TestSeleneInstallerReportsUnparseableMarkerWithoutRepairing(t *testing.T) {
 	if outcome.MarkerPresent {
 		t.Fatal("an unparseable marker must not be treated as present")
 	}
-	if outcome.MarkerNote == "" || !strings.Contains(outcome.MarkerNote, "marcador") {
+	if outcome.MarkerNote == "" || !strings.Contains(outcome.MarkerNote, "ownership marker") {
 		t.Fatalf("an unparseable marker must be reported: %q", outcome.MarkerNote)
 	}
 	got, err := os.ReadFile(markerPath)

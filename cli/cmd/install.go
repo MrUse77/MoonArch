@@ -11,7 +11,6 @@ import (
 	"github.com/MrUse77/dots-cli/pkg/installer"
 	"github.com/MrUse77/dots-cli/pkg/installer/plan"
 	"github.com/MrUse77/dots-cli/pkg/installer/report"
-	"github.com/MrUse77/dots-cli/pkg/installer/ui/menu"
 	"github.com/spf13/cobra"
 )
 
@@ -222,50 +221,16 @@ func init() {
 	installCmd.Flags().String("vendor", "", "GPU vendor: amd, nvidia, intel or none (none installs no vendor packages; without this flag the installer asks)")
 }
 
-func printSummary(w io.Writer, categories []menu.Category, p plan.InstallationPlan) {
-	fmt.Fprintln(w, "")
-	fmt.Fprintln(w, "╭────────────────────────────────────────────────╮")
-	fmt.Fprintln(w, "│              Installation Summary               │")
-	fmt.Fprintln(w, "╰────────────────────────────────────────────────╯")
-	fmt.Fprintln(w, "")
-	fmt.Fprintf(w, "  Targets to link/copy:  %d\n", len(p.ManagedTargets()))
-	fmt.Fprintf(w, "  System actions:        %d\n", len(p.ExternalActions()))
-	fmt.Fprintln(w, "")
-
-	for _, cat := range categories {
-		var selected, deselected []string
-		for _, pkg := range cat.Packages {
-			if pkg.Selected {
-				selected = append(selected, pkg.Name)
-			} else {
-				deselected = append(deselected, pkg.Name)
-			}
-		}
-		if len(selected) > 0 {
-			fmt.Fprintf(w, "  ▸ %s\n", cat.Title)
-			for _, n := range selected {
-				fmt.Fprintf(w, "    ✓ %s\n", n)
-			}
-			for _, n := range deselected {
-				fmt.Fprintf(w, "    ✗ %s\n", n)
-			}
-		} else {
-			fmt.Fprintf(w, "  ▸ %s  (skipped)\n", cat.Title)
-		}
-	}
-	fmt.Fprintln(w, "")
-}
-
 func printExecutionReport(w io.Writer, result *report.ExecutionReport) {
 	fmt.Fprintf(w, "Plan fingerprint: %s\n", result.Fingerprint)
 	for _, target := range result.ManagedTargets {
-		fmt.Fprintf(w, "managed %s: %s\n", target.Destination, target.Status)
+		fmt.Fprintf(w, "%s managed %s: %s\n", glyphForTarget(target.Status), target.Destination, target.Status)
 		if target.BackupPath != "" {
 			fmt.Fprintf(w, "  retained backup: %s\n", target.BackupPath)
 		}
 	}
 	for _, action := range result.ExternalActions {
-		fmt.Fprintf(w, "external %s: %s\n", action.Description, action.Status)
+		fmt.Fprintf(w, "%s external %s: %s\n", glyphForAction(action.Status), action.Description, action.Status)
 	}
 	if result.RecoveryState != "" {
 		fmt.Fprintf(w, "rollback: %s\n", result.RecoveryState)

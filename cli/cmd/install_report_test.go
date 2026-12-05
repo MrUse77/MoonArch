@@ -53,6 +53,17 @@ func TestPrintTwoPhaseExecutionReport_LabelsPhasesAndFingerprints(t *testing.T) 
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
 	}
+	// S16: target/action status lines carry ✓/✗ prefixes; the greppable
+	// substrings `managed <path>: <status>` / `external <desc>: <status>` stay
+	// intact after the prefix.
+	for _, want := range []string{
+		"  ✓ managed /home/user/.zshrc: mutated",
+		"  ✓ external enable power profiles: completed",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output missing glyph-prefixed line %q:\n%s", want, got)
+		}
+	}
 	for _, avoid := range []string{"not started", "failed", "Primary failed phase"} {
 		if strings.Contains(got, avoid) {
 			t.Errorf("completed report should not contain %q:\n%s", avoid, got)
@@ -136,6 +147,16 @@ func TestPrintTwoPhaseExecutionReport_PackageFailureKeepsEarlierOutcomes(t *test
 	if !strings.Contains(got, "change shell: skipped") {
 		t.Errorf("output missing skipped action:\n%s", got)
 	}
+	// S16: completed actions get ✓; failed and skipped actions get ✗.
+	for _, want := range []string{
+		"  ✓ external base tools: completed",
+		"  ✗ external install packages: failed",
+		"  ✗ external change shell: skipped",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output missing glyph-prefixed line %q:\n%s", want, got)
+		}
+	}
 	if !strings.Contains(got, "Primary failed phase: package") {
 		t.Errorf("output missing primary failed phase:\n%s", got)
 	}
@@ -186,6 +207,11 @@ func TestPrintTwoPhaseExecutionReport_ConfigurationFailureShowsManagedRollback(t
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
 	}
+	// S16: a rolled-back target line is prefixed with ✗ while the greppable
+	// substring stays intact.
+	if !strings.Contains(got, "  ✗ managed /home/user/.zshrc: restored") {
+		t.Errorf("output missing rolled-back target glyph line:\n%s", got)
+	}
 	if !strings.Contains(got, "Primary failed phase: configuration") {
 		t.Errorf("output missing primary failed phase:\n%s", got)
 	}
@@ -231,7 +257,10 @@ func TestPrintTwoPhaseExecutionReport_NoManagedTargetsReportsTransactionNotRequi
 	}
 }
 
-func TestExistingPrintExecutionReport_Unchanged(t *testing.T) {
+// TestExistingPrintExecutionReport_GlyphPrefixesKeepGreppableLines pins S16
+// for the single-plan printer (existing-clone route): glyph prefixes are added
+// while every previously asserted substring keeps rendering.
+func TestExistingPrintExecutionReport_GlyphPrefixesKeepGreppableLines(t *testing.T) {
 	var out bytes.Buffer
 	printExecutionReport(&out, &report.ExecutionReport{
 		Fingerprint: "abc",
@@ -240,7 +269,12 @@ func TestExistingPrintExecutionReport_Unchanged(t *testing.T) {
 		}},
 		ExternalActions: []report.ActionOutcome{{Description: "install packages", Status: report.ActionCompleted}},
 	})
-	for _, want := range []string{"abc", "/home/user/.zshrc", "/backup/zshrc", "install packages"} {
+	for _, want := range []string{
+		"abc",                                    // fingerprint unchanged
+		"✓ managed /home/user/.zshrc: mutated",   // prefix added, substring intact
+		"  retained backup: /backup/zshrc",       // continuation unchanged, no glyph
+		"✓ external install packages: completed", // prefix added, substring intact
+	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("report output missing %q: %s", want, out.String())
 		}

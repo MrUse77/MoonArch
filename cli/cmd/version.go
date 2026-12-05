@@ -24,7 +24,7 @@ var BuildCommit = "unknown"
 
 var versionCmd = &cobra.Command{
 	Use:   "version",
-	Short: "Muestra la versión del CLI",
+	Short: "Show the CLI version",
 	RunE:  runVersion,
 }
 

@@ -55,7 +55,7 @@ func TestRunPluginsWithDeps_RequiresHyprlandInstanceSignature(t *testing.T) {
 			if err == nil {
 				t.Fatal("runPluginsWithDeps() error = nil, want preflight error")
 			}
-			for _, want := range []string{"HYPRLAND_INSTANCE_SIGNATURE", "iniciá Hyprland", "moonarch-cli plugins"} {
+			for _, want := range []string{"HYPRLAND_INSTANCE_SIGNATURE", "start Hyprland", "moonarch-cli plugins"} {
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("error %q missing %q", err, want)
 				}
