@@ -160,11 +160,12 @@ var (
 )
 
 // InvalidConfigVersionError signals that a value is not an exact
-// config-vMAJOR.MINOR.PATCH configuration release tag.
+// config-vMAJOR.MINOR.PATCH or config-vMAJOR.MINOR.PATCH-rcN configuration
+// release tag.
 type InvalidConfigVersionError struct {
 	Value string
 }
 
 func (e *InvalidConfigVersionError) Error() string {
-	return fmt.Sprintf("invalid configuration release version %q: expected exact config-vMAJOR.MINOR.PATCH", e.Value)
+	return fmt.Sprintf("invalid configuration release version %q: expected exact config-vMAJOR.MINOR.PATCH or config-vMAJOR.MINOR.PATCH-rcN", e.Value)
 }
