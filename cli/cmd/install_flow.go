@@ -199,6 +199,16 @@ type installDependencies struct {
 	selene            SeleneComponent
 }
 
+// newMenuProgram constructs the menu's Bubble Tea program. It is a variable
+// so tests can capture the options the menu flow passes through the seam.
+// The menu flow passes tea.WithAltScreen: interactive picking runs in the
+// alternate screen and leaves no residue in the scrollback (D6(a)), while the
+// review, progress and report that follow render inline in the normal screen.
+var newMenuProgram ui.ProgramFactory = func(model tea.Model, input io.Reader, output io.Writer, opts ...tea.ProgramOption) (ui.TeaProgram, error) {
+	all := append([]tea.ProgramOption{tea.WithInput(input), tea.WithOutput(output)}, opts...)
+	return tea.NewProgram(model, all...), nil
+}
+
 // defaultInstallDependencies wires the production command behavior.
 func defaultInstallDependencies(cmd *cobra.Command) installDependencies {
 	out := cmd.OutOrStdout()
@@ -212,7 +222,10 @@ func defaultInstallDependencies(cmd *cobra.Command) installDependencies {
 		runMenu: func(input io.Reader, output io.Writer, errOutput io.Writer) (*MenuResult, error) {
 			categories := menu.DefaultCategories()
 			m := menu.New(categories)
-			p := tea.NewProgram(m, tea.WithInput(input), tea.WithOutput(errOutput))
+			p, err := newMenuProgram(m, input, errOutput, tea.WithAltScreen())
+			if err != nil {
+				return nil, fmt.Errorf("menu: %w", err)
+			}
 			final, err := p.Run()
 			if err != nil {
 				return nil, fmt.Errorf("menu: %w", err)
