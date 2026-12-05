@@ -48,6 +48,7 @@ type Palette struct {
 	OK        string // success token: ☑, ✓, completed statuses
 	Warn      string // warning token: ◐ partial selection, irreversibility
 	Danger    string // urgent token: ☐, ✗, errors
+	Info      string // cyan token: informational values such as counts
 }
 
 // fallback is the embedded Tokyo Night token set (docs/theme-format.md §4,
@@ -62,6 +63,7 @@ var fallback = Palette{
 	OK:        "#9ece6a",
 	Warn:      "#e0af68",
 	Danger:    "#f7768e",
+	Info:      "#7dcfff",
 }
 
 // Fallback returns the embedded Tokyo Night palette.
@@ -157,6 +159,7 @@ func parseQuickshell(data []byte) (Palette, error) {
 		OK:        doc.Success,
 		Warn:      doc.Warning,
 		Danger:    doc.Urgent,
+		Info:      doc.Cyan,
 	}, nil
 }
 
@@ -254,6 +257,10 @@ func parseGhostty(conf string) (Palette, error) {
 	if !ok {
 		return Palette{}, errors.New("theme: ghostty palette 4/12 missing")
 	}
+	info, ok := firstPalette(palette, 6, 14)
+	if !ok {
+		return Palette{}, errors.New("theme: ghostty palette 6/14 missing")
+	}
 	highlight, ok := firstPalette(palette, 5, 13)
 	if !ok {
 		return Palette{}, errors.New("theme: ghostty palette 5/13 missing")
@@ -280,6 +287,7 @@ func parseGhostty(conf string) (Palette, error) {
 		OK:        okOK,
 		Warn:      okWarn,
 		Danger:    okDanger,
+		Info:      info,
 	}, nil
 }
 

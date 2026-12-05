@@ -74,10 +74,17 @@ var ghosttyWant = Palette{
 	OK:        "#00aa00", // palette 2
 	Warn:      "#aa5500", // palette 3
 	Danger:    "#aa0000", // palette 1
+	Info:      "#00aaaa", // palette 6
 }
 
 // Tier 2 — a legacy bundle without quickshell.json is coloured from its
 // ghostty.conf instead of falling through to the embedded palette.
+func TestFallbackExposesInfoRole(t *testing.T) {
+	if got := Fallback().Info; got != "#7dcfff" {
+		t.Fatalf("Fallback().Info = %q, want the contract cyan token #7dcfff (docs/theme-format.md §4)", got)
+	}
+}
+
 func TestGhosttyTierReadsLegacyBundle(t *testing.T) {
 	root := t.TempDir()
 	writeLegacyBundle(t, root, legacyGhostty)
@@ -95,6 +102,7 @@ func TestQuickshellWinsOverGhostty(t *testing.T) {
 	quickshellWant := Palette{
 		Accent: "#ff00ff", Subtle: "#414868", Highlight: "#bb9af7",
 		FG: "#c0caf5", Dim: "#707692", OK: "#9ece6a", Warn: "#e0af68", Danger: "#f7768e",
+		Info: "#7dcfff",
 	}
 	if got := Load(root); got != quickshellWant {
 		t.Errorf("Load = %+v, want the quickshell.json mapping %+v", got, quickshellWant)
@@ -214,6 +222,7 @@ func TestLoadReadsActiveBundle(t *testing.T) {
 		OK:        "#9ece6a",
 		Warn:      "#e0af68",
 		Danger:    "#f7768e",
+		Info:      "#7dcfff",
 	}
 	if got != want {
 		t.Errorf("Load(root) = %+v, want %+v", got, want)
@@ -293,6 +302,7 @@ func TestFallbackIsTokyoNight(t *testing.T) {
 		OK:        "#9ece6a",
 		Warn:      "#e0af68",
 		Danger:    "#f7768e",
+		Info:      "#7dcfff",
 	}
 	if got := Fallback(); got != want {
 		t.Errorf("Fallback() = %+v, want %+v", got, want)
