@@ -40,8 +40,10 @@ func runSelfUpdate(cmd *cobra.Command, _ []string) error {
 }
 
 // updateArgs rejects every positional argument. Configuration release
-// selectors (config-vX.Y.Z) get an explicit rejection pointing at the apply
-// command; configuration releases are never resolved by an update command.
+// selectors (config-vX.Y.Z, the -rcN prerelease shape included — the check is
+// a prefix on the tag family, not a parse) get an explicit rejection pointing
+// at the apply command; configuration releases are never resolved by an
+// update command.
 func updateArgs(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return nil
@@ -109,6 +111,9 @@ func (r *selfUpdateRunner) Run(ctx context.Context, out io.Writer, currentVersio
 		return fmt.Errorf("discover latest release: %w", err)
 	}
 
+	// The comparison is full SemVer ordering, so an installed rc build
+	// (v1.0.0-rc2) is older than its promoted stable tag (v1.0.0) and updates;
+	// it is refused only when genuinely newer than the latest release.
 	cmp, err := release.CompareVersions(currentVersion, latest.Tag)
 	if err != nil {
 		return err

@@ -36,6 +36,11 @@ type DependencyDecl struct {
 // artifact that still declares it parses fine — an unknown top-level field
 // is ignored wholesale — and the declaration is simply not acted on.
 type Manifest struct {
+	// SchemaVersion is carried as an opaque string: ParseManifest only checks
+	// presence, and gating is an exact-equality comparison against the
+	// supported value in CheckCompatibility. It is a document dialect marker,
+	// never a SemVer version, so a prerelease suffix is genuinely meaningless
+	// here — any other value is rejected wholesale as unsupported.
 	SchemaVersion   string           `json:"schema_version"`
 	CLICompatRange  string           `json:"cli_compat_range"`
 	Binaries        []string         `json:"binaries"`

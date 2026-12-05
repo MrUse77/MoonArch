@@ -23,7 +23,10 @@ Los dos campos de procedencia (`cli_version`, `cli_commit`) se reescriben en
 **cada** operación que escribe el estado (`config apply` y `config rollback`):
 el estado responde no solo qué hay instalado sino qué binario lo dejó así. La
 versión es la misma que reporta `moonarch version` (inyectada al build con
-`-X ...cmd.Version`); el commit sigue la misma convención con
+`-X ...cmd.Version`), al pie de la letra: si el binario es una prerelease
+(`v1.0.0-rc2`) se registra ese sufijo tal cual, sin normalizarlo ni recortarlo;
+la procedencia responde exactamente qué binario escribió el estado, también
+cuando ese binario fue un release candidate; el commit sigue la misma convención con
 `-X github.com/MrUse77/dots-cli/cmd.BuildCommit=$(git rev-parse HEAD)`. Si el
 binario no la tuvo inyectada (build de desarrollo, `go install`), queda el
 default explícito `unknown`: el estado registra que el commit es desconocido

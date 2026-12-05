@@ -85,7 +85,10 @@ type Admitter interface {
 // ArtifactAdmitter is the production fail-closed extractor for .tar.zst
 // configuration artifacts. It writes through a private temp directory and
 // renames it into place only after every entry verified, so a rejected or
-// interrupted admission never exposes partial content.
+// interrupted admission never exposes partial content. Admission is keyed on
+// digests and manifest entries only — no version string crosses this path —
+// so prerelease awareness is genuinely meaningless here; the tag on an
+// admitted artifact is carried by callers, never compared by the admitter.
 type ArtifactAdmitter struct {
 	dataRoot string
 }

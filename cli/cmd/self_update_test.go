@@ -345,6 +345,111 @@ func TestSelfUpdate_ConfigSelectorRejectedWithoutMutation(t *testing.T) {
 	}
 }
 
+// TestSelfUpdate_PrereleaseInstalledUpdatesToPromotedStable proves the
+// end-to-end prerelease contract of self-update: an installed rc build
+// (v1.0.0-rc2) is older than the promoted stable release (v1.0.0) under full
+// SemVer ordering, so the update proceeds and touches nothing but the binary.
+func TestSelfUpdate_PrereleaseInstalledUpdatesToPromotedStable(t *testing.T) {
+	home := t.TempDir()
+	deps := selfUpdateDependencies{
+		releaseClient: &fakeReleaseClient{latestTag: "v1.0.0", binary: []byte("stable binary")},
+		replacer:      release.NewAtomicReplacer(release.OSFileOps{}, release.SHA256Verifier{}),
+		homeResolver:  func() (string, error) { return home, nil },
+		arch:          func() string { return "amd64" },
+	}
+	cmd := newSelfUpdateCommand()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	installCommandWithDeps(cmd, "v1.0.0-rc2", deps)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("self update from prerelease error = %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(home, ".local", "bin", "moonarch-cli"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "stable binary" {
+		t.Fatalf("binary = %q, want the promoted stable candidate", string(got))
+	}
+	assertNoConfigurationSideEffects(t, home)
+}
+
+// TestSelfUpdate_PrereleaseAlreadyCurrentSkipsDownload proves that an exact
+// prerelease match (installed v1.1.0-rc1, latest v1.1.0-rc1) reports
+// up-to-date and downloads nothing.
+func TestSelfUpdate_PrereleaseAlreadyCurrentSkipsDownload(t *testing.T) {
+	client := &fakeReleaseClient{latestTag: "v1.1.0-rc1", binary: []byte("binary")}
+	deps := selfUpdateDependencies{
+		releaseClient: client,
+		replacer:      &fakeBinaryReplacer{},
+		homeResolver:  fixedHome,
+		arch:          func() string { return "amd64" },
+	}
+	var out bytes.Buffer
+	cmd := newSelfUpdateCommand()
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	installCommandWithDeps(cmd, "v1.1.0-rc1", deps)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("self update error = %v", err)
+	}
+	if client.downloads != 0 {
+		t.Fatalf("downloads = %d, want 0 for an exact prerelease match", client.downloads)
+	}
+	if !strings.Contains(out.String(), "already up to date") {
+		t.Fatalf("output = %q, want already-up-to-date report", out.String())
+	}
+}
+
+// TestSelfUpdate_PrereleaseNewerThanStableRefusesWithoutDownload proves the
+// ordering guard for a prerelease installed over an older stable latest:
+// v1.1.0-rc2 > v1.0.0 under SemVer, so the update refuses and downloads
+// nothing instead of silently downgrading the rc build.
+func TestSelfUpdate_PrereleaseNewerThanStableRefusesWithoutDownload(t *testing.T) {
+	client := &fakeReleaseClient{latestTag: "v1.0.0", binary: []byte("binary")}
+	deps := selfUpdateDependencies{
+		releaseClient: client,
+		replacer:      &fakeBinaryReplacer{},
+		homeResolver:  fixedHome,
+		arch:          func() string { return "amd64" },
+	}
+	cmd := newSelfUpdateCommand()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	installCommandWithDeps(cmd, "v1.1.0-rc2", deps)
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected refusal when the installed prerelease is newer than the latest release")
+	}
+	if client.downloads != 0 {
+		t.Fatalf("downloads = %d, want 0 when refusing", client.downloads)
+	}
+}
+
+// TestSelfUpdate_PrereleaseConfigSelectorRejected proves the config-v route
+// guard understands the prerelease shape too: config-v1.0.0-rc1 is pointed at
+// 'config apply' exactly like a stable selector and is never resolved as a
+// CLI release.
+func TestSelfUpdate_PrereleaseConfigSelectorRejected(t *testing.T) {
+	client := &fakeReleaseClient{latestTag: "v1.1.0", binary: []byte("binary")}
+	deps := selfUpdateDependencies{
+		releaseClient: client,
+		replacer:      &fakeBinaryReplacer{},
+		homeResolver:  fixedHome,
+		arch:          func() string { return "amd64" },
+	}
+	cmd := newSelfUpdateCommand()
+	cmd.SetOut(io.Discard)
+	cmd.SetErr(io.Discard)
+	installCommandWithDeps(cmd, "v1.0.0", deps)
+	cmd.SetArgs([]string{"config-v1.0.0-rc1"})
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected rejection of the prerelease config selector")
+	}
+	if client.downloads != 0 {
+		t.Fatalf("downloads = %d, want 0 (config selector must not be resolved)", client.downloads)
+	}
+}
+
 func TestSelfUpdate_DevBuildExitsZeroWithoutCollaborators(t *testing.T) {
 	client := &fakeReleaseClient{latestTag: "v1.1.0", binary: []byte("binary")}
 	replacer := &fakeBinaryReplacer{}

@@ -131,9 +131,48 @@ func TestCompareVersions(t *testing.T) {
 	}
 }
 
-// TestParseConfigVersion proves ParseConfigVersion accepts only exact stable
-// config-vMAJOR.MINOR.PATCH tags and rejects latest, channels, prereleases,
-// legacy v* CLI tags, bare "config", and malformed version shapes.
+// TestCompareVersions_PrereleaseOrdering pins full SemVer ordering when a
+// prerelease suffix is present: 0.2.9 < 0.3.0-rc1 < 0.3.0 < 1.0.0-rc2 < 1.0.0.
+// An installed rc CLI must update to its promoted stable release and must be
+// refused only when it is genuinely newer than the latest release. No rc
+// numbers are special-cased: rcN identifiers compare the way SemVer says
+// alphanumeric identifiers compare, which is why only rc1 < rc2 (true both
+// lexically and numerically) is pinned here.
+func TestCompareVersions_PrereleaseOrdering(t *testing.T) {
+	tests := []struct {
+		name       string
+		installed  string
+		releaseTag string
+		want       VersionComparison
+	}{
+		{name: "older core sits below a prerelease of a newer core", installed: "v0.2.9", releaseTag: "v0.3.0-rc1", want: InstalledOlder},
+		{name: "prerelease sits below its own stable core", installed: "v0.3.0-rc1", releaseTag: "v0.3.0", want: InstalledOlder},
+		{name: "stable core sits below a prerelease of a newer core", installed: "v0.3.0", releaseTag: "v1.0.0-rc2", want: InstalledOlder},
+		{name: "installed rc updates to its promoted stable tag", installed: "v1.0.0-rc2", releaseTag: "v1.0.0", want: InstalledOlder},
+		{name: "rc identifiers order ascending within one core", installed: "v1.0.0-rc1", releaseTag: "v1.0.0-rc2", want: InstalledOlder},
+		{name: "equal prerelease tags compare equal across v forms", installed: "v1.0.0-rc2", releaseTag: "1.0.0-rc2", want: InstalledEqual},
+		{name: "installed rc above an older stable latest is newer", installed: "v1.0.0-rc2", releaseTag: "v0.3.0", want: InstalledNewer},
+		{name: "stable installed above an older prerelease tag is newer", installed: "v1.0.0", releaseTag: "v0.3.0-rc1", want: InstalledNewer},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := CompareVersions(tt.installed, tt.releaseTag)
+			if err != nil {
+				t.Fatalf("CompareVersions(%q, %q) error = %v, want nil", tt.installed, tt.releaseTag, err)
+			}
+			if got != tt.want {
+				t.Fatalf("CompareVersions(%q, %q) = %v, want %v", tt.installed, tt.releaseTag, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestParseConfigVersion proves ParseConfigVersion accepts only exact
+// config-vMAJOR.MINOR.PATCH and config-vMAJOR.MINOR.PATCH-rcN tags (the rc
+// prerelease is the one accepted form, per the release tag grammar) and
+// rejects latest, channels, every other prerelease shape, legacy v* CLI tags,
+// bare "config", and malformed version shapes.
 func TestParseConfigVersion(t *testing.T) {
 	tests := []struct {
 		name    string
