@@ -308,8 +308,6 @@ func runExistingCloneInstall(cmd *cobra.Command, deps installDependencies, repoR
 		return err
 	}
 
-	printSummary(deps.out, selected.Categories, installationPlan)
-
 	if deps.legacyExecutor == nil {
 		tx := transaction.New(installationPlan)
 		deps.legacyExecutor = installer.NewExecutor(tx, deps.runner).WithProgress(deps.out)

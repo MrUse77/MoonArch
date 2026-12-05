@@ -315,8 +315,9 @@ func TestRunInstallWithDeps_RoutesExistingCloneToLegacyFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	var out bytes.Buffer
 	deps := installDependencies{
-		out:               &bytes.Buffer{},
+		out:               &out,
 		errOut:            &bytes.Buffer{},
 		input:             &bytes.Buffer{},
 		locator:           newFakeLocator(true, repo, nil),
@@ -350,6 +351,14 @@ func TestRunInstallWithDeps_RoutesExistingCloneToLegacyFlow(t *testing.T) {
 	}
 	if captured != nil {
 		t.Fatal("legacy flow should not print aggregate report")
+	}
+	// D4 (S16): the Installation Summary box is removed — the menu carries the
+	// selection and the plan review lists the concrete targets right after, so
+	// the flow prints nothing between menu confirm and authorization.
+	for _, banned := range []string{"Installation Summary", "Targets to link/copy", "System actions:"} {
+		if strings.Contains(out.String(), banned) {
+			t.Errorf("legacy flow still prints the removed summary box fragment %q: %q", banned, out.String())
+		}
 	}
 }
 

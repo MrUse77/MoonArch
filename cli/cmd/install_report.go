@@ -77,6 +77,29 @@ func printSeleneOutcome(w io.Writer, outcome installer.SeleneOutcome) {
 	}
 }
 
+// glyphForTarget maps a managed-target status to the TUI's closed glyph
+// vocabulary (§3.3 of odd/tasks/cli-tui-redesign.md): ✓ means the mutation
+// landed; ✗ covers every outcome where the target did not end up installed —
+// failed, rolled back (restored), or skipped. The glyph is prepended to the
+// line so the greppable substring `managed <destination>: <status>` stays
+// intact for strings.Contains consumers; no anchored `^managed` consumer
+// exists in the tree (§9 open question 2).
+func glyphForTarget(status report.TargetStatus) string {
+	if status == report.TargetMutated {
+		return "✓"
+	}
+	return "✗"
+}
+
+// glyphForAction maps an external-action status to the same vocabulary:
+// ✓ for a completed action, ✗ for failed or skipped (declined) ones.
+func glyphForAction(status report.ActionStatus) string {
+	if status == report.ActionCompleted {
+		return "✓"
+	}
+	return "✗"
+}
+
 func printPhase(w io.Writer, label string, phase report.PhaseExecution) {
 	fmt.Fprintf(w, "%s phase: %s\n", label, phase.State)
 	if phase.PlanFingerprint != "" {
@@ -86,13 +109,13 @@ func printPhase(w io.Writer, label string, phase report.PhaseExecution) {
 		return
 	}
 	for _, target := range phase.Report.ManagedTargets {
-		fmt.Fprintf(w, "  managed %s: %s\n", target.Destination, target.Status)
+		fmt.Fprintf(w, "  %s managed %s: %s\n", glyphForTarget(target.Status), target.Destination, target.Status)
 		if target.BackupPath != "" {
 			fmt.Fprintf(w, "    retained backup: %s\n", target.BackupPath)
 		}
 	}
 	for _, action := range phase.Report.ExternalActions {
-		fmt.Fprintf(w, "  external %s: %s\n", action.Description, action.Status)
+		fmt.Fprintf(w, "  %s external %s: %s\n", glyphForAction(action.Status), action.Description, action.Status)
 		if action.Error != nil {
 			fmt.Fprintf(w, "    error: %v\n", action.Error)
 		}
@@ -136,13 +159,13 @@ func printConfiguration(w io.Writer, cfg report.ConfigurationExecution) {
 		return
 	}
 	for _, target := range cfg.Report.ManagedTargets {
-		fmt.Fprintf(w, "  managed %s: %s\n", target.Destination, target.Status)
+		fmt.Fprintf(w, "  %s managed %s: %s\n", glyphForTarget(target.Status), target.Destination, target.Status)
 		if target.BackupPath != "" {
 			fmt.Fprintf(w, "    retained backup: %s\n", target.BackupPath)
 		}
 	}
 	for _, action := range cfg.Report.ExternalActions {
-		fmt.Fprintf(w, "  external %s: %s\n", action.Description, action.Status)
+		fmt.Fprintf(w, "  %s external %s: %s\n", glyphForAction(action.Status), action.Description, action.Status)
 		if action.Error != nil {
 			fmt.Fprintf(w, "    error: %v\n", action.Error)
 		}

@@ -310,7 +310,34 @@ func TestPrintExecutionReportIncludesFingerprintAndRetainedBackup(t *testing.T) 
 		}},
 		ExternalActions: []report.ActionOutcome{{Description: "install packages", Status: report.ActionCompleted}},
 	})
-	for _, want := range []string{"abc", "/home/user/.zshrc", "/backup/zshrc", "install packages"} {
+	for _, want := range []string{
+		"abc",
+		"✓ managed /home/user/.zshrc: mutated",   // S16 glyph prefix; substring `managed <path>: <status>` intact
+		"  retained backup: /backup/zshrc",       // unchanged continuation line
+		"✓ external install packages: completed", // S16 glyph prefix; substring `external <desc>: <status>` intact
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("report output missing %q: %s", want, out.String())
+		}
+	}
+}
+
+func TestPrintExecutionReportGlyphsMarkFailuresAndRollbacks(t *testing.T) {
+	var out bytes.Buffer
+	printExecutionReport(&out, &report.ExecutionReport{
+		Fingerprint: "fp",
+		ManagedTargets: []report.TargetOutcome{{
+			Destination: "/home/user/.zshrc", Status: report.TargetRestored, BackupPath: "/backup/zshrc",
+		}, {
+			Destination: "/home/user/.gtkrc-2.0", Status: report.TargetSkipped,
+		}},
+		ExternalActions: []report.ActionOutcome{{Description: "install packages", Status: report.ActionFailed}},
+	})
+	for _, want := range []string{
+		"✗ managed /home/user/.zshrc: restored",    // rolled back target gets ✗
+		"✗ external install packages: failed",      // failed action gets ✗
+		"✗ managed /home/user/.gtkrc-2.0: skipped", // never-executed status still gets a closed-vocabulary glyph
+	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("report output missing %q: %s", want, out.String())
 		}
