@@ -214,6 +214,9 @@ func defaultInstallDependencies(cmd *cobra.Command) installDependencies {
 	out := cmd.OutOrStdout()
 	errOut := cmd.ErrOrStderr()
 	input := cmd.InOrStdin()
+	// The installer's own progress lines go to the same stream as the rest of
+	// the command output instead of the process stdout, so they stay capturable.
+	installer.SetOutput(out)
 	return installDependencies{
 		out:     out,
 		errOut:  errOut,
