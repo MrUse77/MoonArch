@@ -28,6 +28,7 @@ type PackageReviewModel struct {
 	State          State
 	ReviewRendered bool
 	Width          int
+	helpOpen       bool
 }
 
 // NewPackageReviewModel creates a package review model for the two-phase route.
@@ -60,10 +61,23 @@ func (m *PackageReviewModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case tea.KeyMsg:
-		switch m.State {
-		case StateReview:
+		if m.State == StateReview {
+			// ctrl+c declines from every state, help open or not (S8).
+			if msg.String() == "ctrl+c" {
+				m.State = StateAborted
+				return m, tea.Quit
+			}
+			// ? toggles the help overlay (S9); other keys are held while it
+			// is open so closing restores the view byte-identically.
+			if msg.String() == "?" {
+				m.helpOpen = !m.helpOpen
+				return m, nil
+			}
+			if m.helpOpen {
+				return m, nil
+			}
 			switch msg.String() {
-			case "ctrl+c", "esc", "n", "N":
+			case "esc", "n", "N":
 				m.State = StateAborted
 				return m, tea.Quit
 			case "enter", "y", "Y":
@@ -89,28 +103,47 @@ var packageReviewProse = []string{
 	"Automatic rollback applies only to managed targets, not package effects or the clone.",
 }
 
+// View renders the package-phase authorization screen in the same visual
+// system as the plan review: a one-line header with the fixed title
+// "Package phase review" (S10: the lifecycle state is never interpolated —
+// issue #201), repository details as label plus value lines, the disclosure
+// prose, the external actions as aligned rows with the `!` marker, and the
+// single status line at the bottom (S7).
 func (m *PackageReviewModel) View() string {
-	width := effectiveReviewWidth(m.Width)
+	ensureReviewStyles()
+	if m.helpOpen {
+		return reviewHelpView(effectiveReviewWidth(m.Width))
+	}
+	w := effectiveReviewWidth(m.Width)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Package phase review %s\n\n", m.State)
-	writeFingerprint(&b, m.Plan.Fingerprint)
-	writeWrappedRow(&b, width, "Repository destination: ", m.Details.RepositoryDestination)
-	writeWrappedRow(&b, width, "Repository ref: ", m.Details.RepositoryRef)
-	fmt.Fprintln(&b)
+	b.WriteString(reviewHeader(w, reviewTitleStyle.Render(" Package phase review"), ""))
+	b.WriteByte('\n')
+	b.WriteString(reviewRule(w))
+	b.WriteByte('\n')
+	writeLabelValue(&b, w, reviewSectionStyle.Render(" Repository destination:"), m.Details.RepositoryDestination)
+	writeLabelValue(&b, w, reviewSectionStyle.Render(" Repository ref:"), m.Details.RepositoryRef)
+	b.WriteByte('\n')
 	for _, sentence := range packageReviewProse {
-		writeWrappedRow(&b, width, "", sentence)
+		writeWrappedRow(&b, w, " ", sentence)
 	}
-	fmt.Fprintln(&b)
-	fmt.Fprintf(&b, "External actions: %d\n", len(m.Plan.ExternalActions()))
-	for _, action := range m.Plan.ExternalActions() {
-		warning := ""
-		if action.Irreversible {
-			warning = " (irreversible)"
-		}
-		writeWrappedRow(&b, width, "  - ", fmt.Sprintf("%s [%s]%s", action.Description, action.Classification, warning))
+	b.WriteByte('\n')
+	actions := m.Plan.ExternalActions()
+	b.WriteString(reviewSectionStyle.Render(fmt.Sprintf(" External actions (%d)", len(actions))))
+	b.WriteByte('\n')
+	actionItems := make([]reviewItem, 0, len(actions))
+	for _, action := range actions {
+		actionItems = append(actionItems, reviewItem{text: action.Description, cell: actionCell(action)})
 	}
-	if m.State == StateReview && m.ReviewRendered {
-		b.WriteString("\nConfirm all actions? [y/enter] yes, [n/esc] abort\n")
+	for _, line := range reviewRows(w, actionItems) {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	b.WriteString(reviewRule(w))
+	b.WriteByte('\n')
+	writeFingerprint(&b, w, m.Plan.Fingerprint)
+	if m.State == StateReview {
+		b.WriteString(reviewStatusStyle.Render(" " + truncate(reviewStatus, w-1)))
+		b.WriteByte('\n')
 	}
 	if m.State == StateExecuting {
 		b.WriteString("\nAccepted. Continuing with package execution.\n")
@@ -164,7 +197,7 @@ func ReviewPackagePlanWithContext(
 func DisplayConfigurationPlan(output io.Writer, p plan.InstallationPlan) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Configuration phase\n\n")
-	writeFingerprint(&b, p.Fingerprint)
+	writeFingerprint(&b, defaultReviewWidth, p.Fingerprint)
 	fmt.Fprintf(&b, "Managed targets: %d\n", len(p.ManagedTargets()))
 	for _, target := range p.ManagedTargets() {
 		writeWrappedRow(&b, defaultReviewWidth, "  - ", fmt.Sprintf("%s [%s]", target.Destination, target.Kind))

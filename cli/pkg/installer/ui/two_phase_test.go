@@ -3,6 +3,7 @@ package ui
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -90,12 +91,15 @@ func TestPackageReviewModel_WrappingDropsNoInformation(t *testing.T) {
 		m = updatePackageReview(t, m, PlanReadyMsg{Plan: p})
 		m = updatePackageReview(t, m, ReviewRenderedMsg{})
 		m = updatePackageReview(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
-		// The package review does not render managed targets; they are
-		// discovered after the repository is acquired. It renders the external
-		// actions and the repository details.
-		s := squash(m.View())
+		view := m.View()
+		// The classification/! block stays right-aligned on the action row's
+		// first line while the long description wraps; the logical text must
+		// survive without loss (assertReservedColumn).
+		assertReservedColumn(t, fmt.Sprintf("width %d description", width), view, width, "privileged  ! irreversible", widthTestDescription, true)
+		// The repository details render as label plus value lines without a
+		// value block, so their squash stays contiguous.
+		s := squash(view)
 		for _, want := range []string{
-			squash(widthTestDescription),
 			squash(details.RepositoryDestination),
 			squash(details.RepositoryRef),
 		} {
@@ -120,6 +124,27 @@ func TestPackageReviewModel_ProseSentencesFitEightyColumns(t *testing.T) {
 		if !strings.Contains(unwrapped, want) {
 			t.Errorf("prose dropped by wrapping: %q", want)
 		}
+	}
+}
+
+// The package review reserves the same value column: a long action
+// description wraps with four-space continuations carrying no value block,
+// the ! marker stays with its label on the row's first line, and at 40
+// columns the reserved column is narrower without ever splitting
+// mid-marker.
+func TestS11PackageReviewLongDescriptionKeepsReservedValueColumn(t *testing.T) {
+	for _, width := range []int{80, 40} {
+		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
+			p := longActionPlan(t)
+			m := NewPackageReviewModel(p, TwoPhaseReviewDetails{})
+			m = updatePackageReview(t, m, PlanReadyMsg{Plan: p})
+			m = updatePackageReview(t, m, ReviewRenderedMsg{})
+			m = updatePackageReview(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+			view := m.View()
+			assertLinesFit(t, fmt.Sprintf("package review at %d columns", width), view, width)
+			assertReservedColumn(t, "package review", view, width, "privileged  ! irreversible", longActionDescription, true)
+			assertReservedColumn(t, "package review", view, width, "filesystem", "refresh font caches", false)
+		})
 	}
 }
 
@@ -152,6 +177,91 @@ func TestDisplayConfigurationPlan_FitsEightyColumns(t *testing.T) {
 		if !strings.Contains(s, want) {
 			t.Errorf("configuration plan dropped %q", want)
 		}
+	}
+}
+
+// S10 — the package review title is "Package phase review", rendered exactly
+// once, with no lifecycle state interpolated into it; "review review" never
+// renders (issue #201).
+func TestS10PackageReviewTitleRendersOnceWithoutState(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(*PackageReviewModel) *PackageReviewModel
+	}{
+		{"review", func(m *PackageReviewModel) *PackageReviewModel {
+			return updatePackageReview(t, m, ReviewRenderedMsg{})
+		}},
+		{"executing", func(m *PackageReviewModel) *PackageReviewModel {
+			m = updatePackageReview(t, m, ReviewRenderedMsg{})
+			return updatePackageReview(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		}},
+		{"aborted", func(m *PackageReviewModel) *PackageReviewModel {
+			m = updatePackageReview(t, m, ReviewRenderedMsg{})
+			return updatePackageReview(t, m, tea.KeyMsg{Type: tea.KeyEscape})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewPackageReviewModel(packageReviewPlan(t), TwoPhaseReviewDetails{})
+			m = tc.setup(m)
+			view := m.View()
+			if got := strings.Count(view, "Package phase review"); got != 1 {
+				t.Errorf("title 'Package phase review' renders %d times, want exactly 1: %q", got, stripANSI(view))
+			}
+			if strings.Contains(view, "review review") {
+				t.Error("view renders the duplicated title 'review review'")
+			}
+		})
+	}
+}
+
+// S7/S8 — the package review renders exactly one status line in the menu's
+// format and it survives 40 columns truncated safely.
+func TestS7PackageReviewStatusLine(t *testing.T) {
+	m := NewPackageReviewModel(packageReviewPlan(t), TwoPhaseReviewDetails{})
+	m = updatePackageReview(t, m, ReviewRenderedMsg{})
+	m = updatePackageReview(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	view := stripANSI(m.View())
+	if got := strings.Count(view, "enter confirm · esc abort · ? help"); got != 1 {
+		t.Errorf("status line renders %d times, want exactly 1:\n%s", got, view)
+	}
+	if strings.Contains(view, "Confirm all actions") {
+		t.Error("the old confirmation prompt prose still renders")
+	}
+
+	m = updatePackageReview(t, m, tea.WindowSizeMsg{Width: 40, Height: 24})
+	narrow := m.View()
+	if !strings.Contains(stripANSI(narrow), "enter confirm") {
+		t.Error("status line lost at 40 columns")
+	}
+	assertLinesFit(t, "package review at 40 columns", narrow, 40)
+}
+
+// S9 — ? opens the only rounded frame listing the review keys and closes
+// byte-identically on the package review too.
+func TestS9PackageReviewHelpOverlayRoundTrip(t *testing.T) {
+	m := NewPackageReviewModel(packageReviewPlan(t), TwoPhaseReviewDetails{})
+	m = updatePackageReview(t, m, ReviewRenderedMsg{})
+	before := m.View()
+
+	question := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}}
+	open := updatePackageReview(t, m, question)
+	openView := open.View()
+	if !strings.Contains(openView, "╭") || !strings.Contains(openView, "╰") {
+		t.Errorf("help overlay is not a rounded frame: %q", stripANSI(openView))
+	}
+	for _, want := range []string{"confirm", "abort", "close help"} {
+		if !strings.Contains(stripANSI(openView), want) {
+			t.Errorf("help overlay missing key %q:\n%s", want, stripANSI(openView))
+		}
+	}
+	assertLinesFit(t, "package review help overlay", openView, 80)
+	if got := viewLineCount(openView); got > 24 {
+		t.Errorf("help overlay is %d lines > 24", got)
+	}
+
+	after := updatePackageReview(t, open, question)
+	if after.View() != before {
+		t.Errorf("closing the overlay changed the view byte-wise:\nwant %q\ngot  %q", before, after.View())
 	}
 }
 
@@ -245,7 +355,7 @@ func TestPackageReviewModel_ViewDisplaysActionsAndIrreversibleLabels(t *testing.
 	m := NewPackageReviewModel(packageReviewPlan(t), TwoPhaseReviewDetails{})
 	m = updatePackageReview(t, m, ReviewRenderedMsg{})
 	view := m.View()
-	for _, want := range []string{"update system and install base tools", "privileged", "irreversible", "Confirm all actions"} {
+	for _, want := range []string{"update system and install base tools", "privileged", "irreversible", "enter confirm"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("View() missing %q:\n%s", want, view)
 		}

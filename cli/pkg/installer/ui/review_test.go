@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -12,10 +15,38 @@ import (
 	"unicode/utf8"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 
 	"github.com/MrUse77/dots-cli/pkg/installer/plan"
 	"github.com/MrUse77/dots-cli/pkg/installer/report"
 )
+
+// TestMain keeps every test off the real $HOME: the themes root points at a
+// directory that does not exist, so all review styles resolve from the
+// embedded Tokyo Night fallback (same pattern as the menu tests).
+func TestMain(m *testing.M) {
+	os.Setenv("MOONARCH_THEMES_ROOT", filepath.Join(os.TempDir(), "moonarch-cli-test-themes-root-missing"))
+	code := m.Run()
+	os.Unsetenv("MOONARCH_THEMES_ROOT")
+	os.Exit(code)
+}
+
+// withProfile forces a lipgloss colour profile for the test and restores
+// the previous one afterwards, so role colours can be observed without a TTY.
+func withProfile(t *testing.T, p termenv.Profile) {
+	t.Helper()
+	prev := lipgloss.DefaultRenderer().ColorProfile()
+	lipgloss.SetColorProfile(p)
+	t.Cleanup(func() { lipgloss.SetColorProfile(prev) })
+}
+
+func viewLineCount(s string) int {
+	if s == "" {
+		return 0
+	}
+	return strings.Count(strings.TrimRight(s, "\n"), "\n") + 1
+}
 
 type fakeExecutor struct {
 	calls      int
@@ -100,6 +131,98 @@ func assertLinesFit(t *testing.T, label string, view string, width int) {
 	}
 }
 
+// styledReviewPlan exercises the visual system's alignment and roles: three
+// managed targets with two kinds, one irreversible privileged action and one
+// reversible filesystem action.
+func styledReviewPlan(t *testing.T) plan.InstallationPlan {
+	t.Helper()
+	p, err := plan.NewInstallationPlanWithActions("styled-review", []plan.Target{
+		{Source: "/repo/.zshrc", Destination: "/home/user/.zshrc", Kind: plan.CopyFile},
+		{Source: "/repo/hypr", Destination: "/home/user/.config/hypr", Kind: plan.CopyTree},
+		{Source: "/repo/bin", Destination: "/home/user/.local/bin", Kind: plan.CopyTree},
+	}, []plan.ExternalAction{
+		{Description: "install packages", Classification: "privileged", Irreversible: true},
+		{Description: "refresh font caches", Classification: "filesystem", Irreversible: false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// longActionDescription is a real string from this project's plan output:
+// the package installation action's description.
+const longActionDescription = "install packages: hyprland waybar kitty zsh fzf bat eza ripgrep fd"
+
+// longActionPlan pairs that long description with a short reversible action
+// so the section list pins the shared reserved value column.
+func longActionPlan(t *testing.T) plan.InstallationPlan {
+	t.Helper()
+	p, err := plan.NewInstallationPlanWithActions("long-action", []plan.Target{
+		{Source: "/repo/.zshrc", Destination: "/home/user/.zshrc", Kind: plan.CopyFile},
+	}, []plan.ExternalAction{
+		{Description: longActionDescription, Classification: "privileged", Irreversible: true},
+		{Description: "refresh font caches", Classification: "filesystem", Irreversible: false},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// assertReservedColumn pins the reserved value column of a detail row: the
+// right-aligned cell ends on the row's first line at the full width, the
+// continuation lines are indented exactly four spaces and carry no part of
+// the value block, the logical text survives wrapping without loss, no line
+// exceeds width, and the ! marker is never split from its label. When
+// mustWrap is set the row must actually wrap (long content).
+func assertReservedColumn(t *testing.T, label, view string, width int, cell, text string, mustWrap bool) {
+	t.Helper()
+	lines := strings.Split(stripANSI(view), "\n")
+
+	for i, line := range lines {
+		if strings.Contains(line, "!") && !strings.Contains(line, "! irreversible") {
+			t.Errorf("%s at %d columns: line %d splits the ! marker from its label: %q", label, width, i, line)
+		}
+	}
+
+	row := -1
+	for i, line := range lines {
+		if strings.HasSuffix(line, cell) {
+			row = i
+			break
+		}
+	}
+	if row < 0 {
+		t.Fatalf("%s at %d columns: no row ends with the value block %q:\n%s", label, width, cell, stripANSI(view))
+	}
+	first := lines[row]
+	if got := lineWidth(first); got != width {
+		t.Errorf("%s at %d columns: row first line is %d cells, want the value block right-aligned to the full width: %q", label, width, got, first)
+	}
+	head := strings.TrimSpace(strings.TrimSuffix(first, cell))
+	if !strings.HasPrefix(text, head) {
+		t.Errorf("%s at %d columns: row first line is not the text's first fragment: %q (text %q)", label, width, head, text)
+	}
+
+	var conts []string
+	for i := row + 1; i < len(lines) && strings.HasPrefix(lines[i], "    "); i++ {
+		conts = append(conts, strings.TrimPrefix(lines[i], "    "))
+	}
+	if mustWrap && len(conts) == 0 {
+		t.Fatalf("%s at %d columns: long row did not wrap onto four-space continuations:\n%s", label, width, stripANSI(view))
+	}
+	for _, cont := range conts {
+		if strings.Contains(cont, cell) || strings.Contains(cont, "!") {
+			t.Errorf("%s at %d columns: continuation line carries part of the value block: %q", label, width, cont)
+		}
+	}
+	logical := head + " " + strings.Join(conts, " ")
+	if !strings.Contains(squash(logical), squash(text)) {
+		t.Errorf("%s at %d columns: wrapping dropped part of the text:\nwant %q\nrow: %q", label, width, squash(text), squash(logical))
+	}
+}
+
 func widthTestPlan(t *testing.T) plan.InstallationPlan {
 	t.Helper()
 	p, err := plan.NewInstallationPlanWithActions("width-test", []plan.Target{{
@@ -171,16 +294,53 @@ func TestReviewModel_WrappingDropsNoInformation(t *testing.T) {
 		m = updateReview(t, m, PlanReadyMsg{Plan: p})
 		m = updateReview(t, m, ReviewRenderedMsg{})
 		m = updateReview(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
-		s := squash(m.View())
-		for _, want := range []string{
-			squash("/home/user/.config/hyprland/hyprland-with-an-extremely-long-single-token-destination-path-without-any-spaces.conf"),
-			squash("enable systemd user units and install packages for a very long external action description that definitely exceeds the eighty column terminal width"),
-			"privileged", "irreversible",
-		} {
-			if !strings.Contains(s, want) {
-				t.Errorf("width %d: view dropped %q", width, want)
-			}
-		}
+		view := m.View()
+		// The kind/classification stay right-aligned on each row's first line
+		// while the long path and description wrap; the logical text must
+		// survive without loss (assertReservedColumn).
+		assertReservedColumn(t, fmt.Sprintf("width %d destination", width), view, width, "copy-file", widthTestDestination, true)
+		assertReservedColumn(t, fmt.Sprintf("width %d description", width), view, width, "privileged  ! irreversible", widthTestDescription, true)
+	}
+}
+
+// The right-hand value block is a reserved column set: it keeps the same
+// width on every row of the list and never wraps. A long action description
+// wraps inside the remaining width with four-space continuations that carry
+// no value block, and the ! marker stays with its label on the row's first
+// line. At 40 columns the reserved column is narrower; it never splits
+// mid-marker.
+func TestS11LongActionDescriptionKeepsReservedValueColumn(t *testing.T) {
+	for _, width := range []int{80, 40} {
+		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
+			p := longActionPlan(t)
+			m := NewReviewModel(p, &fakeExecutor{})
+			m = updateReview(t, m, PlanReadyMsg{Plan: p})
+			m = updateReview(t, m, ReviewRenderedMsg{})
+			m = updateReview(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+			view := m.View()
+			assertLinesFit(t, fmt.Sprintf("plan review at %d columns", width), view, width)
+			assertReservedColumn(t, "plan review", view, width, "privileged  ! irreversible", longActionDescription, true)
+			// The short row shares the list's reserved column: its value is
+			// right-aligned to the same edge.
+			assertReservedColumn(t, "plan review", view, width, "filesystem", "refresh font caches", false)
+		})
+	}
+}
+
+// A long target path behaves the same: the kind value stays right-aligned on
+// the first line while the path wraps with four-space continuations.
+func TestS11LongTargetPathKeepsReservedKindColumn(t *testing.T) {
+	p := widthTestPlan(t)
+	for _, width := range []int{80, 40} {
+		t.Run(fmt.Sprintf("%d columns", width), func(t *testing.T) {
+			m := NewReviewModel(p, &fakeExecutor{})
+			m = updateReview(t, m, PlanReadyMsg{Plan: p})
+			m = updateReview(t, m, ReviewRenderedMsg{})
+			m = updateReview(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+			view := m.View()
+			assertLinesFit(t, fmt.Sprintf("plan review at %d columns", width), view, width)
+			assertReservedColumn(t, "plan review", view, width, "copy-file", widthTestDestination, true)
+		})
 	}
 }
 
@@ -366,13 +526,218 @@ func TestReviewModel_PreservesPlanFingerprintAndRendersClassifications(t *testin
 	m = updateReview(t, m, PlanReadyMsg{Plan: p})
 	m = updateReview(t, m, ReviewRenderedMsg{})
 	view := m.View()
-	for _, want := range []string{".zshrc", "install packages", "privileged", "irreversible", p.Fingerprint, "Confirm all actions"} {
+	for _, want := range []string{".zshrc", "install packages", "privileged", "irreversible", p.Fingerprint, "enter confirm"} {
 		if !contains(view, want) {
 			t.Errorf("View() missing %q:\n%s", want, view)
 		}
 	}
 	if contains(view, "toggle") {
 		t.Error("review must not expose per-item toggles")
+	}
+}
+
+// S10 — the plan review title is "Plan review", rendered exactly once, and
+// no lifecycle state is interpolated into it; "review review" never renders.
+func TestS10PlanReviewTitleRendersOnceWithoutState(t *testing.T) {
+	for _, state := range []struct {
+		name  string
+		setup func(*Model) *Model
+	}{
+		{"review", func(m *Model) *Model {
+			return updateReview(t, m, ReviewRenderedMsg{})
+		}},
+		{"executing", func(m *Model) *Model {
+			m = updateReview(t, m, ReviewRenderedMsg{})
+			return updateReview(t, m, tea.KeyMsg{Type: tea.KeyEnter})
+		}},
+		{"aborted", func(m *Model) *Model {
+			m = updateReview(t, m, ReviewRenderedMsg{})
+			return updateReview(t, m, tea.KeyMsg{Type: tea.KeyEscape})
+		}},
+		{"error", func(m *Model) *Model {
+			return updateReview(t, m, PlanFailedMsg{Err: errors.New("cannot read plan")})
+		}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			m := NewReviewModel(testReviewPlan(t), &fakeExecutor{})
+			m = updateReview(t, m, PlanReadyMsg{Plan: m.Plan})
+			m = state.setup(m)
+			view := m.View()
+			if got := strings.Count(view, "Plan review"); got != 1 {
+				t.Errorf("title 'Plan review' renders %d times, want exactly 1: %q", got, stripANSI(view))
+			}
+			if strings.Contains(view, "review review") {
+				t.Error("view renders the duplicated title 'review review'")
+			}
+		})
+	}
+}
+
+// S11 — sections and kind/classification values render in the dim role, and
+// each irreversible action carries the single `!` marker in the danger
+// colour; the "(irreversible)" prose is gone and nothing marks reversible
+// actions.
+func TestS11ReviewSectionsAndIrreversibilityMarker(t *testing.T) {
+	withProfile(t, termenv.TrueColor)
+	p := styledReviewPlan(t)
+	m := NewReviewModel(p, &fakeExecutor{})
+	m = updateReview(t, m, PlanReadyMsg{Plan: p})
+	m = updateReview(t, m, ReviewRenderedMsg{})
+	view := m.View()
+
+	const dimSeq = "38;2;112;118;146"    // Tokyo Night textDim #707692
+	const dangerSeq = "38;2;247;118;142" // Tokyo Night urgent #f7768e
+
+	for _, section := range []string{"Managed targets (3)", "External actions (2)"} {
+		found := false
+		for _, line := range strings.Split(view, "\n") {
+			if strings.Contains(stripANSI(line), section) {
+				found = true
+				if !strings.Contains(line, dimSeq) {
+					t.Errorf("section %q not rendered in the dim role: %q", section, line)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("section %q missing from view:\n%s", section, stripANSI(view))
+		}
+	}
+
+	var targetLine, dangerLine, reversibleLine string
+	for _, line := range strings.Split(view, "\n") {
+		plain := stripANSI(line)
+		switch {
+		case strings.Contains(plain, "/home/user/.zshrc"):
+			targetLine = line
+		case strings.Contains(plain, "install packages"):
+			dangerLine = line
+		case strings.Contains(plain, "refresh font caches"):
+			reversibleLine = line
+		}
+	}
+	if targetLine == "" || dangerLine == "" || reversibleLine == "" {
+		t.Fatalf("rows missing from view:\n%s", stripANSI(view))
+	}
+
+	if !strings.Contains(stripANSI(targetLine), "copy-file") {
+		t.Errorf("target row lost its kind: %q", stripANSI(targetLine))
+	}
+	if !strings.Contains(targetLine, dimSeq) {
+		t.Errorf("kind value not rendered in the dim role: %q", targetLine)
+	}
+
+	if !strings.Contains(stripANSI(dangerLine), "! irreversible") {
+		t.Errorf("irreversible action lacks the '! irreversible' marker: %q", stripANSI(dangerLine))
+	}
+	if !strings.Contains(dangerLine, dangerSeq) {
+		t.Errorf("irreversible marker not rendered in the danger colour: %q", dangerLine)
+	}
+	if !strings.Contains(dangerLine, dimSeq) {
+		t.Errorf("classification value not rendered in the dim role: %q", dangerLine)
+	}
+
+	if strings.Contains(stripANSI(reversibleLine), "irreversible") {
+		t.Errorf("reversible action renders an irreversibility marker: %q", stripANSI(reversibleLine))
+	}
+	if strings.Contains(reversibleLine, dangerSeq) {
+		t.Errorf("reversible action row painted in the danger colour: %q", reversibleLine)
+	}
+
+	if strings.Contains(stripANSI(view), "(irreversible)") {
+		t.Error("the (irreversible) prose still renders")
+	}
+}
+
+// S12 — each fact renders exactly once: the fingerprint label, both section
+// labels and every destination path appear once on the screen.
+func TestS12EachFactRendersOnce(t *testing.T) {
+	p := styledReviewPlan(t)
+	m := NewReviewModel(p, &fakeExecutor{})
+	m = updateReview(t, m, PlanReadyMsg{Plan: p})
+	m = updateReview(t, m, ReviewRenderedMsg{})
+	view := stripANSI(m.View())
+	for _, fact := range []string{
+		"Plan fingerprint:", "Managed targets (3)", "External actions (2)",
+		"/home/user/.zshrc", "/home/user/.config/hypr", "/home/user/.local/bin",
+	} {
+		if got := strings.Count(view, fact); got != 1 {
+			t.Errorf("%q renders %d times, want exactly 1:\n%s", fact, got, view)
+		}
+	}
+}
+
+// S7/S8 — the review screens render exactly one status line in the menu's
+// format, it survives 40 columns (truncated safely), and the old
+// "[y/enter] yes, [n/esc] abort" prompt prose is gone.
+func TestS7ReviewStatusLine(t *testing.T) {
+	p := styledReviewPlan(t)
+	m := NewReviewModel(p, &fakeExecutor{})
+	m = updateReview(t, m, PlanReadyMsg{Plan: p})
+	m = updateReview(t, m, ReviewRenderedMsg{})
+	m = updateReview(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	view := stripANSI(m.View())
+	if got := strings.Count(view, "enter confirm · esc abort · ? help"); got != 1 {
+		t.Errorf("status line renders %d times, want exactly 1:\n%s", got, view)
+	}
+	if strings.Contains(view, "Confirm all actions") {
+		t.Error("the old confirmation prompt prose still renders")
+	}
+
+	m = updateReview(t, m, tea.WindowSizeMsg{Width: 40, Height: 24})
+	narrow := m.View()
+	if !strings.Contains(stripANSI(narrow), "enter confirm") {
+		t.Error("status line lost at 40 columns")
+	}
+	assertLinesFit(t, "plan review at 40 columns", narrow, 40)
+}
+
+// S9 — ? opens the only rounded frame, listing the review keys; other keys
+// are held while it is open (ctrl+c still aborts), and pressing ? again
+// restores the previous view byte-identically.
+func TestS9ReviewHelpOverlayRoundTrip(t *testing.T) {
+	// Update has a pointer receiver, so each key-sequence branch starts from
+	// a freshly rendered model.
+	base := func() *Model {
+		m := NewReviewModel(testReviewPlan(t), &fakeExecutor{})
+		m = updateReview(t, m, PlanReadyMsg{Plan: m.Plan})
+		return updateReview(t, m, ReviewRenderedMsg{})
+	}
+	opened := func() *Model {
+		return updateReview(t, base(), tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	}
+	question := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}}
+	before := base().View()
+
+	openView := opened().View()
+	if !strings.Contains(openView, "╭") || !strings.Contains(openView, "╰") {
+		t.Errorf("help overlay is not a rounded frame: %q", stripANSI(openView))
+	}
+	for _, want := range []string{"confirm", "abort", "close help"} {
+		if !strings.Contains(stripANSI(openView), want) {
+			t.Errorf("help overlay missing key %q:\n%s", want, stripANSI(openView))
+		}
+	}
+	assertLinesFit(t, "help overlay", openView, 80)
+	if got := viewLineCount(openView); got > 24 {
+		t.Errorf("help overlay is %d lines > 24", got)
+	}
+
+	// esc is held while the overlay is open; ctrl+c still aborts (S8).
+	held := updateReview(t, opened(), tea.KeyMsg{Type: tea.KeyEscape})
+	if held.State != StateReview {
+		t.Errorf("esc while the overlay is open changed state to %s", held.State)
+	}
+	declined := updateReview(t, opened(), tea.KeyMsg{Type: tea.KeyCtrlC})
+	if !declined.Aborted() {
+		t.Error("ctrl+c must still abort while the overlay is open")
+	}
+
+	after := updateReview(t, opened(), question)
+	if after.View() != before {
+		t.Errorf("closing the overlay changed the view byte-wise:\nwant %q\ngot  %q", before, after.View())
+	}
+	if stripANSI(after.View()) != stripANSI(before) {
+		t.Error("closing the overlay changed the stripped view")
 	}
 }
 
