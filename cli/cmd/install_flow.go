@@ -234,7 +234,7 @@ func defaultInstallDependencies(cmd *cobra.Command) installDependencies {
 		askVendor:         askGPUVendor,
 		reviewPackagePlan: ui.ReviewPackagePlanWithContext,
 		displayConfigPlan: ui.DisplayConfigurationPlan,
-		packageExecutor:   installer.NewExternalOnlyExecutor(external.NewRunner(nil).WithStdio(input, out, errOut)),
+		packageExecutor:   installer.NewExternalOnlyExecutor(external.NewRunner(nil).WithStdio(input, out, errOut)).WithProgress(out),
 		acquirer:          NewRepositoryAcquirer(),
 		configExecutor:    nil,
 		packagePlanner:    newInstallPackagePlanner,
@@ -299,7 +299,7 @@ func runExistingCloneInstall(cmd *cobra.Command, deps installDependencies, repoR
 
 	if deps.legacyExecutor == nil {
 		tx := transaction.New(installationPlan)
-		deps.legacyExecutor = installer.NewExecutor(tx, deps.runner)
+		deps.legacyExecutor = installer.NewExecutor(tx, deps.runner).WithProgress(deps.out)
 	}
 	rpt, aborted, err := ui.RunWithContext(cmd.Context(), installationPlan, deps.legacyExecutor, deps.input, deps.out, deps.programRunner)
 	if aborted {
@@ -457,7 +457,7 @@ func runMissingCloneInstall(cmd *cobra.Command, deps installDependencies, vendor
 
 	var cfgReport *report.ExecutionReport
 	if len(cfgPlan.ManagedTargets()) == 0 {
-		executor := installer.NewExternalOnlyExecutor(deps.runner)
+		executor := installer.NewExternalOnlyExecutor(deps.runner).WithProgress(deps.out)
 		cfgReport, err = executor.Execute(cmd.Context(), cfgPlan)
 		aggregate.Configuration = report.ConfigurationExecution{
 			PhaseExecution:   report.PhaseExecution{State: report.PhaseCompleted, PlanFingerprint: cfgPlan.Fingerprint, Report: cfgReport},
@@ -471,7 +471,7 @@ func runMissingCloneInstall(cmd *cobra.Command, deps installDependencies, vendor
 	} else {
 		if deps.configExecutor == nil {
 			tx := transaction.New(cfgPlan)
-			deps.configExecutor = installer.NewExecutor(tx, external.NewRunner(nil).WithStdio(deps.input, deps.out, deps.errOut))
+			deps.configExecutor = installer.NewExecutor(tx, external.NewRunner(nil).WithStdio(deps.input, deps.out, deps.errOut)).WithProgress(deps.out)
 		}
 		cfgReport, err = deps.configExecutor.Execute(cmd.Context(), cfgPlan)
 		aggregate.Configuration = report.ConfigurationExecution{

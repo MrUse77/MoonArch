@@ -1,6 +1,7 @@
 package installer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"testing"
@@ -22,6 +23,62 @@ type fakeRunner struct{ calls []string }
 func (f *fakeRunner) Run(_ context.Context, a plan.ExternalAction) error {
 	f.calls = append(f.calls, a.Description)
 	return nil
+}
+
+// S7: the failing phase carries its reviewed index and the cause; the
+// remaining actions are skipped without progress lines.
+func TestExecutor_ProgressLines_ExternalFailureMidList(t *testing.T) {
+	var buf bytes.Buffer
+	managed := &fakeManaged{report: &report.ExecutionReport{}}
+	runner := &failingRunner{fail: "second"}
+	executor := NewExecutor(managed, runner).WithProgress(&buf)
+	actions := []plan.ExternalAction{
+		{Description: "first", Command: plan.CommandSpec{Name: "first"}, Order: 1},
+		{Description: "second", Command: plan.CommandSpec{Name: "second"}, Order: 2},
+		{Description: "third", Command: plan.CommandSpec{Name: "third"}, Order: 3},
+	}
+	p, err := plan.NewInstallationPlanWithActions("run", nil, actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, got := executor.Execute(context.Background(), p); got == nil {
+		t.Fatal("expected external failure")
+	}
+	want := "→ managed targets\n" +
+		"✓ managed targets\n" +
+		"→ [1/3] first\n" +
+		"✓ [1/3] first\n" +
+		"→ [2/3] second\n" +
+		"✗ [2/3] second: external failed\n"
+	if buf.String() != want {
+		t.Fatalf("progress =\n%q\nwant\n%q", buf.String(), want)
+	}
+}
+
+// S7/S8: the external-only executor emits the same per-phase lines, without a
+// managed phase, on the injected writer.
+func TestExternalOnlyExecutor_ProgressLines(t *testing.T) {
+	var buf bytes.Buffer
+	runner := &fakeRunner{}
+	executor := NewExternalOnlyExecutor(runner).WithProgress(&buf)
+	actions := []plan.ExternalAction{
+		{Description: "install packages: hyprland waybar", Command: plan.CommandSpec{Name: "paru"}, Order: 1},
+		{Description: "enable systemd user units", Command: plan.CommandSpec{Name: "systemctl"}, Order: 2},
+	}
+	p, err := plan.NewInstallationPlanWithActions("run", nil, actions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, got := executor.Execute(context.Background(), p); got != nil {
+		t.Fatalf("error = %v", got)
+	}
+	want := "→ [1/2] install packages: hyprland waybar\n" +
+		"✓ [1/2] install packages\n" +
+		"→ [2/2] enable systemd user units\n" +
+		"✓ [2/2] enable systemd user units\n"
+	if buf.String() != want {
+		t.Fatalf("progress =\n%q\nwant\n%q", buf.String(), want)
+	}
 }
 
 func TestExecutorManagedFailureSkipsExternalActions(t *testing.T) {
