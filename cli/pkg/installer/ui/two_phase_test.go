@@ -13,6 +13,148 @@ import (
 	"github.com/MrUse77/dots-cli/pkg/installer/report"
 )
 
+const (
+	widthTestDestination = "/home/user/.config/hyprland/hyprland-with-an-extremely-long-single-token-destination-path-without-any-spaces.conf"
+	widthTestDescription = "enable systemd user units and install packages for a very long external action description that definitely exceeds the eighty column terminal width"
+)
+
+func widthTestPlanShared(t *testing.T) plan.InstallationPlan {
+	t.Helper()
+	p, err := plan.NewInstallationPlanWithActions("width-test", []plan.Target{{
+		Source: "/repo/hyprland.conf", Destination: widthTestDestination, Kind: plan.CopyFile,
+	}}, []plan.ExternalAction{{
+		Description: widthTestDescription, Classification: "privileged", Irreversible: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestPackageReviewModel_ViewFitsTerminalWidth(t *testing.T) {
+	p := widthTestPlanShared(t)
+	details := TwoPhaseReviewDetails{
+		RepositoryDestination: "/home/user/.cache/dotfiles/dots-repository-with-a-long-destination-name",
+		RepositoryRef:         "release-candidate/very-long-branch-name-for-testing",
+	}
+	for _, tc := range []struct {
+		name  string
+		width int
+		set   bool
+	}{
+		{"default 80 when no size message arrives", 80, false},
+		{"80 columns", 80, true},
+		{"100 columns", 100, true},
+		{"120 columns", 120, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewPackageReviewModel(p, details)
+			m = updatePackageReview(t, m, PlanReadyMsg{Plan: p})
+			m = updatePackageReview(t, m, ReviewRenderedMsg{})
+			if tc.set {
+				m = updatePackageReview(t, m, tea.WindowSizeMsg{Width: tc.width, Height: 24})
+			}
+			assertLinesFit(t, tc.name, m.View(), tc.width)
+		})
+	}
+}
+
+func TestPackageReviewModel_FingerprintLabelAndValueOnSeparateLines(t *testing.T) {
+	p := widthTestPlanShared(t)
+	m := NewPackageReviewModel(p, TwoPhaseReviewDetails{})
+	m = updatePackageReview(t, m, PlanReadyMsg{Plan: p})
+	m = updatePackageReview(t, m, ReviewRenderedMsg{})
+	lines := strings.Split(m.View(), "\n")
+	found := false
+	for _, line := range lines {
+		if strings.Contains(line, "Plan fingerprint") && strings.Contains(line, p.Fingerprint) {
+			t.Fatalf("fingerprint label and 64-hex value share a line: %q", line)
+		}
+		if strings.Contains(line, p.Fingerprint) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("fingerprint value missing from view")
+	}
+}
+
+func TestPackageReviewModel_WrappingDropsNoInformation(t *testing.T) {
+	p := widthTestPlanShared(t)
+	details := TwoPhaseReviewDetails{
+		RepositoryDestination: "/home/user/.cache/dotfiles/dots-repository-with-a-long-destination-name",
+		RepositoryRef:         "release-candidate/very-long-branch-name-for-testing",
+	}
+	for _, width := range []int{80, 100, 120} {
+		m := NewPackageReviewModel(p, details)
+		m = updatePackageReview(t, m, PlanReadyMsg{Plan: p})
+		m = updatePackageReview(t, m, ReviewRenderedMsg{})
+		m = updatePackageReview(t, m, tea.WindowSizeMsg{Width: width, Height: 24})
+		// The package review does not render managed targets; they are
+		// discovered after the repository is acquired. It renders the external
+		// actions and the repository details.
+		s := squash(m.View())
+		for _, want := range []string{
+			squash(widthTestDescription),
+			squash(details.RepositoryDestination),
+			squash(details.RepositoryRef),
+		} {
+			if !strings.Contains(s, want) {
+				t.Errorf("width %d: view dropped %q", width, want)
+			}
+		}
+	}
+}
+
+func TestPackageReviewModel_ProseSentencesFitEightyColumns(t *testing.T) {
+	m := NewPackageReviewModel(packageReviewPlan(t), TwoPhaseReviewDetails{})
+	m = updatePackageReview(t, m, ReviewRenderedMsg{})
+	m = updatePackageReview(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	assertLinesFit(t, "package review prose", m.View(), 80)
+	unwrapped := unwrap(m.View())
+	for _, want := range []string{
+		"The exact managed targets will be discovered after the repository is acquired.",
+		"Accepting authorizes the package phase, repository acquisition, and configuration phase.",
+		"Automatic rollback applies only to managed targets, not package effects or the clone.",
+	} {
+		if !strings.Contains(unwrapped, want) {
+			t.Errorf("prose dropped by wrapping: %q", want)
+		}
+	}
+}
+
+func TestDisplayConfigurationPlan_FitsEightyColumns(t *testing.T) {
+	p := widthTestPlanShared(t)
+	var out bytes.Buffer
+	if err := DisplayConfigurationPlan(&out, p); err != nil {
+		t.Fatalf("DisplayConfigurationPlan error = %v", err)
+	}
+	assertLinesFit(t, "configuration plan", out.String(), 80)
+	lines := strings.Split(out.String(), "\n")
+	found := false
+	for _, line := range lines {
+		if strings.Contains(line, "Plan fingerprint") && strings.Contains(line, p.Fingerprint) {
+			t.Fatalf("fingerprint label and 64-hex value share a line: %q", line)
+		}
+		if strings.Contains(line, p.Fingerprint) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("fingerprint value missing from configuration plan output")
+	}
+	s := squash(out.String())
+	for _, want := range []string{
+		squash(widthTestDestination),
+		squash(widthTestDescription),
+		squash(p.Fingerprint),
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("configuration plan dropped %q", want)
+		}
+	}
+}
+
 func updatePackageReview(t *testing.T, m *PackageReviewModel, msg tea.Msg) *PackageReviewModel {
 	t.Helper()
 	updated, _ := m.Update(msg)
@@ -88,7 +230,10 @@ func TestPackageReviewModel_ViewDisclosesRepositoryDetails(t *testing.T) {
 func TestPackageReviewModel_ViewDisclosesAuthorizationScope(t *testing.T) {
 	m := NewPackageReviewModel(packageReviewPlan(t), TwoPhaseReviewDetails{})
 	m = updatePackageReview(t, m, ReviewRenderedMsg{})
-	view := m.View()
+	m = updatePackageReview(t, m, tea.WindowSizeMsg{Width: 80, Height: 24})
+	// At 80 columns the authorization prose wraps onto continuation lines, so
+	// the logical content is matched after unwrapping the rendered lines.
+	view := unwrap(m.View())
 	for _, want := range []string{"Accepting authorizes", "package phase, repository acquisition, and configuration phase", "Automatic rollback applies only to managed targets"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("View() missing %q:\n%s", want, view)

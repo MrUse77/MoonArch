@@ -537,8 +537,9 @@ func TestRunInstallWithDeps_ConfigurationWithManagedTargetsRunsTransaction(t *te
 		t.Fatal(err)
 	}
 
+	out := &bytes.Buffer{}
 	deps := installDependencies{
-		out:               &bytes.Buffer{},
+		out:               out,
 		errOut:            &bytes.Buffer{},
 		input:             &bytes.Buffer{},
 		locator:           newFakeLocator(false, "", nil),
@@ -567,6 +568,12 @@ func TestRunInstallWithDeps_ConfigurationWithManagedTargetsRunsTransaction(t *te
 	}
 	if !strings.HasPrefix(captured.Configuration.InventoryPath, home) {
 		t.Fatalf("inventory path %q escaped the isolated test HOME %q", captured.Configuration.InventoryPath, home)
+	}
+	// S8 wiring: the production construction site injects the caller's output
+	// writer, so the managed phase reports its boundaries on deps.out.
+	want := "→ managed targets\n✓ managed targets\n"
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("output missing managed progress %q: %q", want, out.String())
 	}
 }
 
