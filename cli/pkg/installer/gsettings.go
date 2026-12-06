@@ -5,7 +5,7 @@ import (
 )
 
 func ApplyGSettings() error {
-	fmt.Println("Aplicando temas GTK via gsettings...")
+	progressf("Applying GTK themes via gsettings...")
 
 	settings := []struct {
 		key   string
@@ -29,7 +29,7 @@ func ApplyGSettings() error {
 		// En caso de que falle por ser un string gvariant estricto, le agregamos comillas.
 		// En base al script bash original, simplemente pasa el valor sin comillas adicionales.
 		if err := runCommand("gsettings", "set", "org.gnome.desktop.interface", s.key, val); err != nil {
-			return fmt.Errorf("error configurando gsettings %s: %w", s.key, err)
+			return fmt.Errorf("error configuring gsettings %s: %w", s.key, err)
 		}
 	}
 	return nil

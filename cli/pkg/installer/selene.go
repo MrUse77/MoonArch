@@ -87,7 +87,7 @@ func SeleneDestination() (string, error) {
 	if base == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("resolver el destino de Selene: %w", err)
+			return "", fmt.Errorf("resolve Selene destination: %w", err)
 		}
 		base = filepath.Join(home, ".config")
 	}
@@ -132,17 +132,17 @@ func (i *SeleneInstaller) latestTag(ctx context.Context) (string, error) {
 		Args: []string{"-fsSL", "--max-time", "30", SeleneAPIURL},
 	})
 	if err != nil {
-		return "", fmt.Errorf("resolver la última release de Selene desde %s: %w", SeleneAPIURL, err)
+		return "", fmt.Errorf("resolve the latest Selene release from %s: %w", SeleneAPIURL, err)
 	}
 	var payload latestReleaseResponse
 	if err := json.Unmarshal(stdout, &payload); err != nil {
-		return "", fmt.Errorf("resolver la última release de Selene desde %s: la respuesta no es una release interpretable: %w", SeleneAPIURL, err)
+		return "", fmt.Errorf("resolve the latest Selene release from %s: the response is not an interpretable release: %w", SeleneAPIURL, err)
 	}
 	if payload.Prerelease {
-		return "", fmt.Errorf("resolver la última release de Selene desde %s: la respuesta declara una prerelease (%s) y se exige una release estable", SeleneAPIURL, payload.TagName)
+		return "", fmt.Errorf("resolve the latest Selene release from %s: the response declares a prerelease (%s) and a stable release is required", SeleneAPIURL, payload.TagName)
 	}
 	if payload.TagName == "" {
-		return "", fmt.Errorf("resolver la última release de Selene desde %s: la respuesta no declara tag_name (no hay release estable publicada)", SeleneAPIURL)
+		return "", fmt.Errorf("resolve the latest Selene release from %s: the response declares no tag_name (no stable release published)", SeleneAPIURL)
 	}
 	return payload.TagName, nil
 }
@@ -155,14 +155,14 @@ func (i *SeleneInstaller) latestTag(ctx context.Context) (string, error) {
 func (i *SeleneInstaller) runInstallScript(ctx context.Context, tag, dest string) error {
 	checkout, err := os.MkdirTemp("", "selene-shell-")
 	if err != nil {
-		return fmt.Errorf("preparar el checkout temporal de Selene-Shell: %w", err)
+		return fmt.Errorf("prepare the temporary Selene-Shell checkout: %w", err)
 	}
 	defer os.RemoveAll(checkout)
 	if _, _, err := i.runner.Capture(ctx, plan.CommandSpec{
 		Name: "git",
 		Args: []string{"clone", "--depth", "1", "--branch", tag, SeleneRepoURL, checkout},
 	}); err != nil {
-		return fmt.Errorf("clonar %s en el tag %s: %w", SeleneRepoURL, tag, err)
+		return fmt.Errorf("clone %s at tag %s: %w", SeleneRepoURL, tag, err)
 	}
 	stdout, stderr, err := i.runner.Capture(ctx, plan.CommandSpec{
 		Name: "bash",
@@ -180,17 +180,17 @@ func (i *SeleneInstaller) runInstallScript(ctx context.Context, tag, dest string
 // failure: their output is never rephrased or swallowed.
 func seleneScriptFailure(cause error, stdout, stderr []byte) error {
 	var b strings.Builder
-	b.WriteString("install.sh de Selene falló")
+	b.WriteString("Selene install.sh failed")
 	if code, ok := seleneExitCode(cause); ok {
-		fmt.Fprintf(&b, " con exit %d", code)
+		fmt.Fprintf(&b, " with exit %d", code)
 	}
-	b.WriteString("; su mensaje, sin modificar:")
+	b.WriteString("; its message, unmodified:")
 	if len(stderr) > 0 {
 		b.WriteString("\n")
 		b.Write(stderr)
 	}
 	if len(stdout) > 0 {
-		b.WriteString("\n[salida estándar]\n")
+		b.WriteString("\n[stdout]\n")
 		b.Write(stdout)
 	}
 	if len(stderr) == 0 && len(stdout) == 0 {
@@ -214,16 +214,16 @@ func seleneExitCode(err error) (int, bool) {
 func verifySeleneMarker(dest string, outcome *SeleneOutcome) {
 	data, err := os.ReadFile(filepath.Join(dest, seleneMarkerFile))
 	if errors.Is(err, fs.ErrNotExist) {
-		outcome.MarkerNote = "el árbol instalado no declara el marcador de dueñez .selene-install: la versión instalada de la shell es anterior al marcador de dueñez y el actualizador propio de Selene no la actualizará hasta que publiquen una versión que lo escriba"
+		outcome.MarkerNote = "the installed tree does not declare the .selene-install ownership marker: the installed shell version predates the ownership marker and Selene's own updater will not update it until they publish a version that writes it"
 		return
 	}
 	if err != nil {
-		outcome.MarkerNote = fmt.Sprintf("no se pudo leer el marcador de dueñez %s: %v", seleneMarkerFile, err)
+		outcome.MarkerNote = fmt.Sprintf("could not read the ownership marker %s: %v", seleneMarkerFile, err)
 		return
 	}
 	version, ok := seleneMarkerVersion(data)
 	if !ok {
-		outcome.MarkerNote = "el marcador de dueñez .selene-install no se puede interpretar; se reporta tal cual y no se repara"
+		outcome.MarkerNote = "the .selene-install ownership marker cannot be interpreted; it is reported as-is and never repaired"
 		return
 	}
 	outcome.MarkerPresent = true

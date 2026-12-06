@@ -11,8 +11,8 @@ import (
 
 var rootCmd = &cobra.Command{
 	Use:   "moonarch-cli",
-	Short: "Moonarch CLI - Gestor de dotfiles",
-	Long:  `Una CLI robusta escrita en Go para administrar y aplicar temas a dotfiles de forma dinámica.`,
+	Short: "Moonarch CLI - dotfiles manager",
+	Long:  `A robust Go CLI to manage dotfiles and apply themes dynamically.`,
 }
 
 func Execute() {

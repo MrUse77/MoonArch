@@ -10,21 +10,21 @@ import (
 )
 
 func SetupShell() error {
-	fmt.Println("Cambiando shell por defecto a zsh...")
+	progressf("Changing default shell to zsh...")
 	zshPath, err := exec.LookPath("zsh")
 	if err != nil {
-		return fmt.Errorf("zsh no encontrado: %w", err)
+		return fmt.Errorf("zsh not found: %w", err)
 	}
 
 	shell := os.Getenv("SHELL")
 	if shell != zshPath {
 		if err := runCommand("chsh", "-s", zshPath); err != nil {
-			return fmt.Errorf("error cambiando shell: %w", err)
+			return fmt.Errorf("error changing shell: %w", err)
 		}
-		fmt.Println("Shell cambiado a zsh. Reiniciá sesión para que tome efecto.")
+		progressf("Shell changed to zsh. Restart your session for it to take effect.")
 		return nil
 	}
-	fmt.Println("zsh ya es el shell por defecto.")
+	progressf("zsh is already the default shell.")
 	return nil
 }
 
@@ -117,43 +117,43 @@ func rejectDestinationSymlinks(destination string) error {
 func InstallFontsAndCursors(dotfilesDir string) error {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
-		return fmt.Errorf("error obteniendo home: %w", err)
+		return fmt.Errorf("error resolving home: %w", err)
 	}
 
-	fmt.Println("Instalando fuentes y caché...")
+	progressf("Installing fonts and cache...")
 	fontsDir := filepath.Join(homeDir, ".local", "share", "fonts")
 	if err := os.MkdirAll(fontsDir, 0755); err != nil {
-		return fmt.Errorf("error creando directorio de fuentes: %w", err)
+		return fmt.Errorf("error creating fonts directory: %w", err)
 	}
 
 	if err := copyDirectoryContents(filepath.Join(dotfilesDir, "assets", "fonts"), fontsDir); err != nil {
-		return fmt.Errorf("error copiando fuentes: %w", err)
+		return fmt.Errorf("error copying fonts: %w", err)
 	}
 	if err := runCommand("fc-cache", "-f"); err != nil {
-		return fmt.Errorf("error actualizando caché de fuentes: %w", err)
+		return fmt.Errorf("error updating font cache: %w", err)
 	}
 
-	fmt.Println("Instalando cursor theme...")
+	progressf("Installing cursor theme...")
 	iconsDir := filepath.Join(homeDir, ".local", "share", "icons")
 	if err := os.MkdirAll(iconsDir, 0755); err != nil {
-		return fmt.Errorf("error creando directorio de iconos: %w", err)
+		return fmt.Errorf("error creating icons directory: %w", err)
 	}
 	if err := copyDirectoryContents(filepath.Join(dotfilesDir, "assets", "icons"), iconsDir); err != nil {
-		return fmt.Errorf("error copiando cursores: %w", err)
+		return fmt.Errorf("error copying cursors: %w", err)
 	}
 
 	return nil
 }
 
 func EnableServices() error {
-	fmt.Println("Habilitando servicios...")
+	progressf("Enabling services...")
 
 	if err := enablePowerProfiles(runCommand, DetectPowerProfiles); err != nil {
 		return err
 	}
 
 	if err := runCommand("sudo", "systemctl", "enable", "--now", "upower"); err != nil {
-		return fmt.Errorf("error habilitando upower: %w", err)
+		return fmt.Errorf("error enabling upower: %w", err)
 	}
 	return nil
 }
@@ -161,13 +161,13 @@ func EnableServices() error {
 func enablePowerProfiles(run func(string, ...string) error, detect func() PowerProfilesState) error {
 	state := detect()
 	if state.TLPActive {
-		fmt.Println("TLP detectado y activo. Omitiendo power-profiles-daemon para evitar conflictos.")
+		progressf("TLP detected and active. Skipping power-profiles-daemon to avoid conflicts.")
 		return nil
 	}
 
 	for _, action := range powerProfilesActions(state) {
 		if err := run(action.Command.Name, action.Command.Args...); err != nil {
-			return fmt.Errorf("error ejecutando %s: %w", action.Description, err)
+			return fmt.Errorf("error running %s: %w", action.Description, err)
 		}
 	}
 	return nil
@@ -175,7 +175,7 @@ func enablePowerProfiles(run func(string, ...string) error, detect func() PowerP
 
 // SetupEnvVars escribe las variables de entorno de Qt y Wayland en /etc/profile.d/
 func SetupEnvVars() error {
-	fmt.Println("Configurando variables de entorno en /etc/profile.d/...")
+	progressf("Configuring environment variables in /etc/profile.d/...")
 
 	qtTheme := `export QT_QPA_PLATFORMTHEME=qt5ct
 export QT_STYLE_OVERRIDE=kvantum
@@ -190,34 +190,25 @@ export GDK_BACKEND=wayland,x11,*
 	}
 
 	for path, content := range files {
-		cmd := exec.Command("sudo", "tee", path)
-		cmd.Stdin = strings.NewReader(content)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("error escribiendo %s: %w", path, err)
+		if err := commandRun(commandSpec{Name: "sudo", Args: []string{"tee", path}, Stdin: strings.NewReader(content)}); err != nil {
+			return fmt.Errorf("error writing %s: %w", path, err)
 		}
 		if err := runCommand("sudo", "chmod", "+x", path); err != nil {
-			return fmt.Errorf("error aplicando permisos a %s: %w", path, err)
+			return fmt.Errorf("error applying permissions to %s: %w", path, err)
 		}
 	}
 
-	fmt.Println("✅ Variables de entorno configuradas.")
+	progressf("✓ Environment variables configured.")
 	return nil
 }
 
 // InitSubmodules inicializa los submódulos de Git (plugins de Neovim, zsh, etc.)
 func InitSubmodules(dotfilesDir string) error {
-	fmt.Println("Inicializando submódulos de Git...")
-	cmd := exec.Command("git", "submodule", "update", "--init", "--recursive")
-	cmd.Dir = dotfilesDir
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("error inicializando submódulos: %w", err)
+	progressf("Initializing Git submodules...")
+	if err := commandRun(commandSpec{Name: "git", Args: []string{"submodule", "update", "--init", "--recursive"}, Dir: dotfilesDir, Stdin: os.Stdin}); err != nil {
+		return fmt.Errorf("error initializing submodules: %w", err)
 	}
-	fmt.Println("✅ Submódulos inicializados.")
+	progressf("✓ Submodules initialized.")
 	return nil
 }
 
@@ -229,33 +220,29 @@ func EnsureZshDirs() error {
 	}
 	zshDir := filepath.Join(homeDir, ".config", "zsh")
 	if err := os.MkdirAll(zshDir, 0755); err != nil {
-		return fmt.Errorf("error creando ~/.config/zsh: %w", err)
+		return fmt.Errorf("error creating ~/.config/zsh: %w", err)
 	}
-	fmt.Println("✅ Directorio ~/.config/zsh listo.")
+	progressf("✓ Directory ~/.config/zsh is ready.")
 	return nil
 }
 
 // EnableSSHAgent habilita ssh-agent como servicio de systemd --user
 // y exporta SSH_AUTH_SOCK via /etc/profile.d/
 func EnableSSHAgent() error {
-	fmt.Println("Habilitando ssh-agent via systemd --user...")
+	progressf("Enabling ssh-agent via systemd --user...")
 
 	if err := runCommand("systemctl", "--user", "enable", "--now", "ssh-agent"); err != nil {
-		return fmt.Errorf("error habilitando ssh-agent.service: %w", err)
+		return fmt.Errorf("error enabling ssh-agent.service: %w", err)
 	}
 
 	content := "# ssh-agent managed by systemd --user\nexport SSH_AUTH_SOCK=\"$XDG_RUNTIME_DIR/ssh-agent.socket\"\n"
-	cmd := exec.Command("sudo", "tee", "/etc/profile.d/ssh-agent.sh")
-	cmd.Stdin = strings.NewReader(content)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("error escribiendo /etc/profile.d/ssh-agent.sh: %w", err)
+	if err := commandRun(commandSpec{Name: "sudo", Args: []string{"tee", "/etc/profile.d/ssh-agent.sh"}, Stdin: strings.NewReader(content)}); err != nil {
+		return fmt.Errorf("error writing /etc/profile.d/ssh-agent.sh: %w", err)
 	}
 	if err := runCommand("sudo", "chmod", "+x", "/etc/profile.d/ssh-agent.sh"); err != nil {
 		return err
 	}
 
-	fmt.Println("✅ SSH Agent habilitado. Reiniciá sesión para que tome efecto.")
+	progressf("✓ SSH agent enabled. Restart your session for it to take effect.")
 	return nil
 }
