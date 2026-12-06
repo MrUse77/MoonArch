@@ -24,6 +24,20 @@ const (
 	stateDone
 )
 
+// Fixed strings of the direction A layout (§4 of the TUI redesign).
+const (
+	wordmarkText     = "MOONARCH"
+	contextText      = " · Arch Linux · Hyprland · Tokyo Night"
+	categoriesStatus = "space toggle · enter open · y install · q quit · ? help"
+	detailStatus     = "space toggle · esc back · ? help"
+
+	// chromeLines is the fixed cost of the frame around the list window:
+	// header, rule, rule, description block, rule, status line. The
+	// description block is always present so the frame height is invariant
+	// under cursor movement (S6).
+	chromeLines = 6
+)
+
 type tickMsg struct{}
 
 // Model is the Bubble Tea model for the installer menu.
@@ -35,11 +49,13 @@ type Model struct {
 	detailCursor int
 	state        state
 	detailIdx    int
+	helpOpen     bool
 	result       *Result
 }
 
 // New creates a new menu model with the given categories.
 func New(categories []Category) Model {
+	ensurePalette()
 	return Model{
 		categories:   categories,
 		cursor:       0,
@@ -60,6 +76,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
+		// ctrl+c hard-quits from every screen and state (D5).
+		if msg.String() == "ctrl+c" {
+			m.result = &Result{}
+			m.state = stateDone
+			return m, tea.Quit
+		}
+		// ? toggles the help overlay from every screen (S9); other keys
+		// are held while it is open so closing restores the frame
+		// byte-identically.
+		if msg.String() == "?" {
+			m.helpOpen = !m.helpOpen
+			return m, nil
+		}
+		if m.helpOpen {
+			return m, nil
+		}
+
 		switch m.state {
 		case stateCategories:
 			return m.updateCategories(msg)
@@ -72,13 +105,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m Model) updateCategories(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "ctrl+c", "esc":
-		// Cancel = empty result
-		m.result = &Result{}
-		m.state = stateDone
-		return m, tea.Quit
-
 	case "q":
+		// q quits at the categories screen (D5); esc no longer does.
 		m.result = &Result{}
 		m.state = stateDone
 		return m, tea.Quit
@@ -109,7 +137,7 @@ func (m Model) updateCategories(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case "enter", "right", "l":
-		// Enter detail view
+		// Open the detail view
 		if len(m.categories[m.cursor].Packages) > 0 {
 			m.state = stateDetail
 			m.detailIdx = m.cursor
@@ -125,6 +153,8 @@ func (m Model) updateCategories(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.state = stateDone
 		return m, tea.Quit
 	}
+	// esc is deliberately unhandled here: per D5 it means back/decline the
+	// current screen, and the categories screen has nothing to go back to.
 	return m, nil
 }
 
@@ -132,7 +162,7 @@ func (m *Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	cat := &m.categories[m.detailIdx]
 
 	switch msg.String() {
-	case "ctrl+c", "esc", "left", "h", "backspace":
+	case "esc", "left", "h", "backspace":
 		m.state = stateCategories
 		m.detailCursor = 0
 		return m, nil
@@ -157,6 +187,10 @@ func (m *Model) updateDetail(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) View() string {
+	ensurePalette()
+	if m.helpOpen {
+		return m.viewHelp()
+	}
 	switch m.state {
 	case stateCategories:
 		return m.viewCategories()
@@ -167,147 +201,98 @@ func (m Model) View() string {
 	}
 }
 
+// viewCategories renders the direction A dense list: one-line header
+// (wordmark + context, groups counter right-aligned), full-width rule, the
+// category rows, rule, the cursor row's description, rule, status line.
 func (m Model) viewCategories() string {
-	cw := m.contentWidth()
-	inner := boxInnerWidth(cw)
+	w := m.frameWidth()
 
-	var above strings.Builder
+	header := headerLine(
+		accentStyle().Render(wordmarkText)+dimmed(contextText),
+		infoStyle.Render(fmt.Sprintf("Groups selected: %d/%d",
+			len(SelectedGroups(m.categories)), len(m.categories))),
+		w,
+	)
 
-	// Header. The compact layout drops the box's vertical padding and the
-	// static core-system note so the five default categories still fit on a
-	// 24-row terminal instead of scrolling.
-	if m.compact() {
-		above.WriteString(compactBorderStyle.Width(cw - 2).Render(
-			m.wordmark() + "\n" +
-				truncate(dimmed("Arch Linux • Hyprland • Tokyo Night"), inner),
-		))
-		above.WriteString("\n")
-	} else {
-		above.WriteString(borderStyle.Width(cw - 2).Render(
-			m.wordmark() + "\n" +
-				truncate(subtitleStyle.Render("Arch Linux • Hyprland • Tokyo Night"), inner),
-		))
-		above.WriteString("\n\n")
-
-		// Core system note
-		above.WriteString(sectionStyle.Render("Core System (always installed)"))
-		above.WriteString("\n")
-		above.WriteString(truncate(dimmed("  zsh  stow  git  base-devel  fonts  icons  moonarch-themes"), cw))
-		above.WriteString("\n\n")
-	}
-	above.WriteString(divider("─", cw))
-
-	// Category list rows
-	rows := make([]string, 0, len(m.categories)+1)
-	cursorRow := 0
+	rows := make([]string, 0, len(m.categories))
 	for i, cat := range m.categories {
-		cursor := "  "
+		on, total := categoryCounts(cat)
+		label := cat.Title
 		if m.cursor == i {
-			cursor = pointer() + " "
+			label = cursorStyle.Render(label)
 		}
-
-		allOff := true
-		allOn := true
-		for _, pkg := range cat.Packages {
-			if pkg.Selected {
-				allOff = false
-			} else {
-				allOn = false
-			}
-		}
-
-		var check string
-		if allOn {
-			check = checkStyle.Render("☑")
-		} else if allOff {
-			check = crossStyle.Render("☐")
-		} else {
-			check = checkStyle.Render("◐")
-		}
-
-		title := cat.Title
-		if m.cursor == i {
-			title = cursorStyle.Render(title)
-		}
-
-		var row strings.Builder
-		fmt.Fprintf(&row, "%s%s %s", cursor, check, title)
-
-		if len(cat.Packages) > 0 {
-			row.WriteString("  " + expandIcon())
-		}
-
-		rows = append(rows, truncate(row.String(), cw))
-
-		// Show description for cursor item
-		if m.cursor == i {
-			cursorRow = len(rows) - 1
-			rows = append(rows, truncate(categoryDescStyle.Render(cat.Description), cw))
-		}
+		rows = append(rows, listRow(m.cursor == i, stateGlyph(on, total), label,
+			infoStyle.Render(fmt.Sprintf("%d/%d", on, total)), w))
 	}
 
-	// Footer actions
-	var below strings.Builder
-	below.WriteString("\n")
-	below.WriteString(divider("─", cw))
-	below.WriteString("\n\n")
-	selectedCount := len(SelectedGroups(m.categories))
-	below.WriteString(fmt.Sprintf("  Groups selected: %d/%d\n", selectedCount, len(m.categories)))
-	below.WriteString(helpStyle.Render(truncate("  ↑↓ navigate   space toggle   enter details   y confirm   esc quit", cw)))
-
-	viewport := viewportFor(m.height, above.String(), below.String())
-	body := layoutBody(above.String(), rows, cursorRow, viewport, below.String())
-	return containerStyle.Render(body)
+	return renderFrame(w, m.height, header, rows, m.cursor,
+		dimmed(m.categories[m.cursor].Description), dimmed(categoriesStatus))
 }
 
+// viewDetail renders the package list under the same system: one-line
+// header with the category title and its count, package rows, description
+// block, status line.
 func (m Model) viewDetail() string {
+	w := m.frameWidth()
 	cat := m.categories[m.detailIdx]
-	cw := m.contentWidth()
-	inner := boxInnerWidth(cw)
+	on, total := categoryCounts(cat)
 
-	// Header
-	var above strings.Builder
-	above.WriteString(borderStyle.Width(cw - 2).Render(
-		truncate(detailTitleStyle.Render(cat.Title), inner) + "\n" +
-			truncate(dimmed(cat.Description), inner),
-	))
+	header := headerLine(
+		accentStyle().Render(cat.Title),
+		infoStyle.Render(fmt.Sprintf("%d/%d", on, total)),
+		w,
+	)
 
-	// Package list rows
-	rows := make([]string, 0, len(cat.Packages)+1)
-	cursorRow := 0
+	rows := make([]string, 0, len(cat.Packages))
 	for i, pkg := range cat.Packages {
-		cursor := "  "
+		label := pkg.Name
 		if m.detailCursor == i {
-			cursor = pointer() + " "
+			label = cursorStyle.Render(label)
 		}
-
-		check := checkbox(pkg.Selected)
-
-		name := pkg.Name
-		if m.detailCursor == i {
-			name = cursorStyle.Render(name)
-		}
-
-		var row strings.Builder
-		fmt.Fprintf(&row, "%s%s %s", cursor, check, name)
-
-		rows = append(rows, truncate(row.String(), cw))
-
-		if m.detailCursor == i {
-			cursorRow = len(rows) - 1
-			rows = append(rows, truncate(packageDescStyle.Render(pkg.Description), cw))
-		}
+		rows = append(rows, listRow(m.detailCursor == i, checkbox(pkg.Selected), label, "", w))
 	}
 
-	var below strings.Builder
-	below.WriteString("\n")
-	below.WriteString(divider("─", cw))
-	below.WriteString("\n\n")
-	below.WriteString(helpStyle.Render(truncate("  ↑↓ navigate   space toggle   esc/h back", cw)))
+	return renderFrame(w, m.height, header, rows, m.detailCursor,
+		dimmed(cat.Packages[m.detailCursor].Description), dimmed(detailStatus))
+}
 
-	viewport := viewportFor(m.height, above.String(), below.String())
-	body := layoutBody(above.String(), rows, cursorRow, viewport, below.String())
-	return containerStyle.Render(body)
+// viewHelp renders the ? overlay: the only rounded frame of the redesign
+// (§3.5), listing the keys of the current screen.
+func (m Model) viewHelp() string {
+	w := m.frameWidth()
+
+	lines := append([]string{fgStyle.Render("Keys")}, helpKeys(m.state)...)
+	inner := w - 4 // border + padding
+	if inner < 8 {
+		inner = 8
+	}
+	content := make([]string, len(lines))
+	for i, line := range lines {
+		content[i] = truncate(line, inner)
+	}
+
+	return helpFrameStyle.Width(inner).Render(strings.Join(content, "\n"))
+}
+
+// helpKeys lists the keys of the given screen, one meaning per key (D5).
+func helpKeys(s state) []string {
+	common := []string{
+		"  up/down · j/k         move",
+		"  ctrl+c                hard quit",
+		"  ?                     close help",
+	}
+	if s == stateDetail {
+		return append([]string{
+			"  space                 toggle package",
+			"  esc · h · backspace   back to categories",
+		}, common...)
+	}
+	return append([]string{
+		"  space                 toggle category",
+		"  enter                 open packages",
+		"  y                     install",
+		"  q                     quit",
+	}, common...)
 }
 
 // Result returns the menu selections, or nil if the user hasn't confirmed.
@@ -317,48 +302,120 @@ func dimmed(s string) string {
 	return lipgloss.NewStyle().Foreground(dim).Render(s)
 }
 
-// contentWidth is the shared content width for the current terminal,
-// excluding the container's horizontal padding of two cells per side.
-func (m Model) contentWidth() int {
+// frameWidth is the shared width for the current terminal. The direction A
+// frame has no container padding: rules span the full terminal width.
+func (m Model) frameWidth() int {
 	if m.width <= 0 {
-		return 76
+		return 80
 	}
-	w := m.width - 4
-	if w < 20 {
-		w = 20
+	if m.width < 20 {
+		return 20
 	}
-	return w
+	return m.width
 }
 
-// boxInnerWidth is the text area inside the bordered header for a given
-// content width (border: 2 cells, horizontal padding: 4 cells).
-func boxInnerWidth(cw int) int {
-	inner := cw - 6
-	if inner < 8 {
-		inner = 8
+// headerLine renders one header line: left content, right-aligned fact
+// ending at the last column. The left part is truncated (never wrapped)
+// when the two do not fit together.
+func headerLine(left, right string, w int) string {
+	lw, rw := lipgloss.Width(left), lipgloss.Width(right)
+	if lw+rw <= w {
+		return left + strings.Repeat(" ", w-lw-rw) + right
 	}
-	return inner
-}
-
-// collapseWordmark reports whether the wordmark must collapse to a single
-// MOONARCH line.
-func (m Model) collapseWordmark() bool {
-	return m.width < 100 || m.height < 30
-}
-
-// compact reports whether the categories view must use the reduced chrome
-// (single-line wordmark, no vertical box padding, no static core-system note).
-func (m Model) compact() bool {
-	return m.collapseWordmark()
-}
-
-// wordmark renders the adaptive title: full block art on wide, tall
-// terminals, a single MOONARCH line otherwise.
-func (m Model) wordmark() string {
-	if m.collapseWordmark() {
-		return accentStyle().Render("MOONARCH")
+	if avail := w - rw - 1; avail >= 1 {
+		return truncate(left, avail) + " " + right
 	}
-	return banner()
+	return truncate(left, w)
+}
+
+// rule renders a full-width ─ rule in the rule role (§3.5).
+func rule(width int) string {
+	if width < 1 {
+		width = 1
+	}
+	return lipgloss.NewStyle().
+		Foreground(subtle).
+		Render(strings.Repeat("─", width))
+}
+
+// renderFrame assembles the fixed chrome and the windowed list: header,
+// rule, rows, rule, description, rule, status. The description is always
+// present and exactly one line, so the frame height depends only on the
+// list window, never on the cursor position (S6).
+func renderFrame(w, h int, header string, rows []string, cursorRow int, desc, status string) string {
+	viewport := h - chromeLines
+	if viewport < 1 {
+		viewport = 1
+	}
+
+	var b strings.Builder
+	b.WriteString(header)
+	b.WriteString("\n")
+	b.WriteString(rule(w))
+	b.WriteString("\n")
+	b.WriteString(strings.Join(windowRows(rows, cursorRow, viewport), "\n"))
+	b.WriteString("\n")
+	b.WriteString(rule(w))
+	b.WriteString("\n")
+	b.WriteString(" " + truncate(desc, w-1))
+	b.WriteString("\n")
+	b.WriteString(rule(w))
+	b.WriteString("\n")
+	b.WriteString(" " + truncate(status, w-1))
+	return b.String()
+}
+
+// listRow renders one row per the §3.6 row rule: cursor slot, one state
+// glyph, the label, and an optional right-aligned value ending at the last
+// column. The label is truncated with …, never wrapped.
+func listRow(cursor bool, glyph, label, right string, w int) string {
+	prefix := "   " // one-cell margin + empty cursor slot
+	if cursor {
+		prefix = " " + pointer() + " "
+	}
+
+	rw := 0
+	if right != "" {
+		rw = lipgloss.Width(right)
+	}
+	avail := w - lipgloss.Width(prefix) - 2 - rw // 2 = glyph + space
+	if avail < 1 {
+		avail = 1
+	}
+
+	row := prefix + glyph + " " + truncate(label, avail)
+	if right != "" {
+		if pad := w - lipgloss.Width(row) - rw; pad > 0 {
+			row += strings.Repeat(" ", pad)
+		}
+		row += right
+	}
+	return row
+}
+
+// stateGlyph renders the tri-state marker: ☑ all selected, ☐ none, ◐
+// some (the warn role, owner decision D2).
+func stateGlyph(on, total int) string {
+	switch {
+	case total == 0 || on == 0:
+		return crossStyle.Render("☐")
+	case on == total:
+		return checkStyle.Render("☑")
+	default:
+		return partialStyle.Render("◐")
+	}
+}
+
+// categoryCounts returns how many of the category's packages are selected
+// and the total, for the right-aligned n/m count.
+func categoryCounts(cat Category) (on, total int) {
+	total = len(cat.Packages)
+	for _, pkg := range cat.Packages {
+		if pkg.Selected {
+			on++
+		}
+	}
+	return on, total
 }
 
 // truncate cuts s to at most width cells, ANSI-aware, appending an ellipsis
@@ -371,17 +428,6 @@ func truncate(s string, width int) string {
 		return s
 	}
 	return ansi.Truncate(s, width, "…")
-}
-
-// viewportFor returns how many list rows fit between the fixed header and
-// footer blocks for the current terminal height (two cells join the blocks
-// to the list).
-func viewportFor(height int, above, below string) int {
-	v := height - lipgloss.Height(above) - lipgloss.Height(below) - 2
-	if v < 1 {
-		v = 1
-	}
-	return v
 }
 
 // windowRows returns the visible slice of rows, scrolling so that the cursor
@@ -410,34 +456,6 @@ func windowRows(rows []string, cursorRow, viewport int) []string {
 		offset = 0
 	}
 	return rows[offset : offset+viewport]
-}
-
-// layoutBody assembles the fixed header block, the visible list window and
-// the fixed footer block.
-func layoutBody(above string, rows []string, cursorRow, viewport int, below string) string {
-	var b strings.Builder
-	b.WriteString(above)
-	b.WriteString("\n\n")
-	b.WriteString(strings.Join(windowRows(rows, cursorRow, viewport), "\n"))
-	b.WriteString(below)
-	return b.String()
-}
-
-func divider(char string, width int) string {
-	return lipgloss.NewStyle().
-		Foreground(subtle).
-		Render(strings.Repeat(char, width))
-}
-
-func banner() string {
-	return accentStyle().Render(
-		"███╗   ███╗ ██████╗  ██████╗ ███╗   ██╗ █████╗ ██████╗  ██████╗██╗  ██╗\n" +
-			"████╗ ████║██╔═══██╗██╔═══██╗████╗  ██║██╔══██╗██╔══██╗██╔════╝██║  ██║\n" +
-			"██╔████╔██║██║   ██║██║   ██║██╔██╗ ██║███████║██████╔╝██║     ███████║\n" +
-			"██║╚██╔╝██║██║   ██║██║   ██║██║╚██╗██║██╔══██║██╔══██╗██║     ██╔══██║\n" +
-			"██║ ╚═╝ ██║╚██████╔╝╚██████╔╝██║ ╚████║██║  ██║██║  ██║╚██████╗██║  ██║\n" +
-			"╚═╝     ╚═╝ ╚═════╝  ╚═════╝ ╚═╝  ╚═══╝╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝",
-	)
 }
 
 func accentStyle() lipgloss.Style {
