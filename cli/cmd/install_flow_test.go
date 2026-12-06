@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -56,6 +57,119 @@ type fakeExternalRunner struct {
 func (f *fakeExternalRunner) Run(ctx context.Context, action plan.ExternalAction) error {
 	f.log.record("external:" + action.Description)
 	return nil
+}
+
+// stubTeaProgram is a ui.TeaProgram stub whose Run returns a prepared final
+// model without touching a terminal.
+type stubTeaProgram struct{ final tea.Model }
+
+func (s stubTeaProgram) Run() (tea.Model, error) { return s.final, nil }
+
+// recordingReviewExecutor records the plan handed to Execute and returns a
+// non-nil report, so ui.Run's post-confirmation path completes without a
+// terminal.
+type recordingReviewExecutor struct {
+	executed plan.InstallationPlan
+}
+
+func (e *recordingReviewExecutor) Execute(_ context.Context, p plan.InstallationPlan) (*report.ExecutionReport, error) {
+	e.executed = p
+	return &report.ExecutionReport{}, nil
+}
+
+// optionStartupOptions applies a program option to a zero tea.Program and
+// returns the resulting startup option bits, read reflectively because
+// bubbletea keeps them unexported.
+func optionStartupOptions(opt tea.ProgramOption) int64 {
+	var p tea.Program
+	opt(&p)
+	return reflect.ValueOf(&p).Elem().FieldByName("startupOptions").Int()
+}
+
+// hasAltScreenOption reports whether any captured program option has the same
+// effect as tea.WithAltScreen. The comparison is effect-based: comparing
+// function pointers is unreliable because the compiler may inline
+// tea.WithAltScreen separately at each call site, yielding different code
+// pointers for the same option.
+func hasAltScreenOption(opts []tea.ProgramOption) bool {
+	want := optionStartupOptions(tea.WithAltScreen())
+	for _, opt := range opts {
+		if optionStartupOptions(opt) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// TestMenuProgramIsConstructedWithAltScreen proves the alt-screen boundary's
+// menu half (S13, D6(a)): the categories/detail menu runs in the alternate
+// screen, so interactive picking leaves no residue in the scrollback.
+func TestMenuProgramIsConstructedWithAltScreen(t *testing.T) {
+	var captured []tea.ProgramOption
+	original := newMenuProgram
+	newMenuProgram = func(model tea.Model, input io.Reader, output io.Writer, opts ...tea.ProgramOption) (ui.TeaProgram, error) {
+		captured = opts
+		return stubTeaProgram{final: model}, nil
+	}
+	defer func() { newMenuProgram = original }()
+
+	cmd := &cobra.Command{}
+	cmd.SetContext(context.Background())
+	deps := defaultInstallDependencies(cmd)
+	result, err := deps.runMenu(strings.NewReader(""), &bytes.Buffer{}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("runMenu error = %v", err)
+	}
+	if result == nil {
+		t.Fatal("runMenu result = nil")
+	}
+	if !hasAltScreenOption(captured) {
+		t.Fatalf("menu program constructed with %d options, none is tea.WithAltScreen", len(captured))
+	}
+}
+
+// TestReviewProgramIsConstructedWithoutAltScreen proves the alt-screen
+// boundary's review half (S13, D6(a)): the review program renders inline in
+// the normal screen so the authorization transcript stays in the scrollback.
+// The seam observes the options the review flow passes to the program
+// factory; the executor only runs after the program has returned.
+func TestReviewProgramIsConstructedWithoutAltScreen(t *testing.T) {
+	var captured []tea.ProgramOption
+	original := ui.NewReviewProgram
+	ui.NewReviewProgram = func(model tea.Model, _ io.Reader, _ io.Writer, opts ...tea.ProgramOption) (ui.TeaProgram, error) {
+		captured = opts
+		review, ok := model.(*ui.Model)
+		if !ok {
+			return stubTeaProgram{final: model}, nil
+		}
+		m2, _ := review.Update(ui.ReviewRenderedMsg{})
+		m3, _ := m2.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		return stubTeaProgram{final: m3}, nil
+	}
+	defer func() { ui.NewReviewProgram = original }()
+
+	reviewPlan, err := plan.NewInstallationPlanWithActions("run-1", nil, []plan.ExternalAction{{Description: "probe", Command: plan.CommandSpec{Name: "true"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executor := &recordingReviewExecutor{}
+	var out bytes.Buffer
+	rpt, aborted, err := ui.Run(context.Background(), reviewPlan, executor, strings.NewReader(""), &out, nil)
+	if err != nil {
+		t.Fatalf("ui.Run error = %v", err)
+	}
+	if aborted {
+		t.Fatal("aborted = true, want false")
+	}
+	if rpt == nil {
+		t.Fatal("report = nil, want the executor's report")
+	}
+	if got := len(executor.executed.ExternalActions()); got != 1 {
+		t.Fatalf("executor received %d external actions, want the reviewed plan's 1", got)
+	}
+	if hasAltScreenOption(captured) {
+		t.Fatal("review program constructed with tea.WithAltScreen, want inline (no alt-screen)")
+	}
 }
 
 func confirmProgramRunner(model tea.Model, input io.Reader, output io.Writer) (tea.Model, error) {

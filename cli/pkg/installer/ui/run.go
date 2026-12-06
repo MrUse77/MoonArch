@@ -15,6 +15,30 @@ import (
 // ProgramRunner is injectable so command composition tests never require a terminal.
 type ProgramRunner func(tea.Model, io.Reader, io.Writer) (tea.Model, error)
 
+// TeaProgram is the subset of *tea.Program the injectable program factories
+// need: run the program to completion and return the final model. Tests
+// substitute implementations so the alt-screen boundary never requires a
+// terminal.
+type TeaProgram interface {
+	Run() (tea.Model, error)
+}
+
+// ProgramFactory builds a Bubble Tea program from a model, the stdio wiring
+// and any additional options the caller chose. It is the option-observing
+// seam behind the alt-screen boundary: the caller decides which options the
+// program is constructed with, and tests replace the factory to capture them
+// without a terminal.
+type ProgramFactory func(model tea.Model, input io.Reader, output io.Writer, opts ...tea.ProgramOption) (TeaProgram, error)
+
+// NewReviewProgram constructs the review program. It is a variable so tests
+// can capture the options the review flow passes through the seam. The review
+// renders inline in the normal screen (D6(a)): the review flow passes no
+// options, and this factory adds only stdio wiring — never tea.WithAltScreen.
+var NewReviewProgram ProgramFactory = func(model tea.Model, input io.Reader, output io.Writer, opts ...tea.ProgramOption) (TeaProgram, error) {
+	all := append([]tea.ProgramOption{tea.WithInput(input), tea.WithOutput(output)}, opts...)
+	return tea.NewProgram(model, all...), nil
+}
+
 var ErrUnexpectedModel = errors.New("installer UI returned an unexpected model")
 
 // Run presents a reviewed plan and executes it only after explicit confirmation.
@@ -26,7 +50,11 @@ func Run(ctx context.Context, p plan.InstallationPlan, executor Executor, input 
 	model := NewReviewModelWithContext(ctx, p, executor)
 	if run == nil {
 		run = func(model tea.Model, input io.Reader, output io.Writer) (tea.Model, error) {
-			return tea.NewProgram(model, tea.WithInput(input), tea.WithOutput(output)).Run()
+			p, err := NewReviewProgram(model, input, output)
+			if err != nil {
+				return nil, err
+			}
+			return p.Run()
 		}
 	}
 	finished, err := run(model, input, output)
