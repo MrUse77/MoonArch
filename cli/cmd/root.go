@@ -23,6 +23,10 @@ func Execute() {
 }
 
 func commandExitCode(err error) int {
+	var themeUsage themeUsageError
+	if errors.As(err, &themeUsage) {
+		return 2
+	}
 	if errors.Is(err, release.ErrIndeterminateJournal) {
 		return 2
 	}
