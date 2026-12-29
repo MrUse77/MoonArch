@@ -69,7 +69,7 @@ func printDeferredHyprlandPluginsNotice(w io.Writer, groups []string) {
 		}
 		fmt.Fprintln(w, "")
 		fmt.Fprintln(w, "Hyprland plugins were deferred.")
-		fmt.Fprintln(w, "    Start Hyprland and run moonarch-cli plugins to install them.")
+		fmt.Fprintln(w, "    Start Hyprland and run moonarch plugins to install them.")
 		return
 	}
 }

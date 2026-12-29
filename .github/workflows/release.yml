@@ -42,7 +42,7 @@ jobs:
             set -- $target
             GOOS="$1" GOARCH="$2" go build -trimpath \
               -ldflags "-X github.com/MrUse77/dots-cli/cmd.Version=${GITHUB_REF_NAME} -X github.com/MrUse77/dots-cli/cmd.BuildCommit=${GITHUB_SHA}" \
-              -o "dist/moonarch-cli-$1-$2" .
+              -o "dist/moonarch-$1-$2" .
           done
 
       - name: Generate changelog
@@ -63,7 +63,7 @@ jobs:
       - name: Generate checksums
         run: |
           cd cli/dist
-          sha256sum moonarch-cli-* > SHA256SUMS.txt
+          sha256sum moonarch-* > SHA256SUMS.txt
 
       - name: Create GitHub Release
         env:
@@ -73,7 +73,7 @@ jobs:
             ${{ steps.validate_tag.outputs.flags }} \
             --title "$GITHUB_REF_NAME" \
             --notes-file /tmp/changelog.md \
-            cli/dist/moonarch-cli-* cli/dist/SHA256SUMS.txt
+            cli/dist/moonarch-* cli/dist/SHA256SUMS.txt
 
   legacy-bridge:
     name: Verify legacy latest bridge

@@ -10,7 +10,7 @@ import (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "moonarch-cli",
+	Use:   "moonarch",
 	Short: "Moonarch CLI - dotfiles manager",
 	Long:  `A robust Go CLI to manage dotfiles and apply themes dynamically.`,
 }

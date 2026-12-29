@@ -19,7 +19,7 @@ import (
 // directory that does not exist, so all tests run against the embedded
 // Tokyo Night fallback unless a test overrides the root itself.
 func TestMain(m *testing.M) {
-	os.Setenv("MOONARCH_THEMES_ROOT", filepath.Join(os.TempDir(), "moonarch-cli-test-themes-root-missing"))
+	os.Setenv("MOONARCH_THEMES_ROOT", filepath.Join(os.TempDir(), "moonarch-test-themes-root-missing"))
 	code := m.Run()
 	os.Unsetenv("MOONARCH_THEMES_ROOT")
 	os.Exit(code)

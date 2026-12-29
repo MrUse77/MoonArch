@@ -64,7 +64,7 @@ func (r *AtomicReplacer) Replace(ctx context.Context, targetPath, assetName stri
 		return &BinaryReplacementError{Cause: fmt.Errorf("create target directory: %w", err)}
 	}
 
-	tempFile, err := r.files.CreateTemp(targetDir, ".moonarch-cli-staging-*")
+	tempFile, err := r.files.CreateTemp(targetDir, ".moonarch-staging-*")
 	if err != nil {
 		return &BinaryReplacementError{Cause: fmt.Errorf("create temp file: %w", err)}
 	}

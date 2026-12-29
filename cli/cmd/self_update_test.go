@@ -35,8 +35,8 @@ func (f *fakeReleaseClient) Latest(context.Context) (release.Release, error) {
 		return release.Release{}, f.latestErr
 	}
 	return release.Release{Tag: f.latestTag, Assets: []release.Asset{
-		{Name: "moonarch-cli-linux-amd64", URL: "https://example.com/amd64"},
-		{Name: "moonarch-cli-linux-arm64", URL: "https://example.com/arm64"},
+		{Name: "moonarch-linux-amd64", URL: "https://example.com/amd64"},
+		{Name: "moonarch-linux-arm64", URL: "https://example.com/arm64"},
 		{Name: "SHA256SUMS.txt", URL: "https://example.com/checksums"},
 	}}, nil
 }
@@ -54,7 +54,7 @@ func (f *fakeReleaseClient) Download(_ context.Context, asset release.Asset) (io
 		return nil, err
 	}
 	switch asset.Name {
-	case "moonarch-cli-linux-amd64", "moonarch-cli-linux-arm64":
+	case "moonarch-linux-amd64", "moonarch-linux-arm64":
 		return io.NopCloser(bytes.NewReader(f.binary)), nil
 	case "SHA256SUMS.txt":
 		sum := sha256.Sum256(f.binary)
@@ -63,7 +63,7 @@ func (f *fakeReleaseClient) Download(_ context.Context, asset release.Asset) (io
 		}
 		line := hex.EncodeToString(sum[:])
 		return io.NopCloser(strings.NewReader(
-			line + "  moonarch-cli-linux-amd64\n" + line + "  moonarch-cli-linux-arm64\n",
+			line + "  moonarch-linux-amd64\n" + line + "  moonarch-linux-arm64\n",
 		)), nil
 	default:
 		return nil, errors.New("unexpected download")
@@ -140,14 +140,14 @@ func TestSelfUpdate_ReplacesBinaryAndStaysConfigurationNeutral(t *testing.T) {
 		t.Fatalf("self update error = %v", err)
 	}
 
-	got, err := os.ReadFile(filepath.Join(home, ".local", "bin", "moonarch-cli"))
+	got, err := os.ReadFile(filepath.Join(home, ".local", "bin", "moonarch"))
 	if err != nil {
 		t.Fatalf("replaced binary not found: %v", err)
 	}
 	if string(got) != "new binary bytes" {
 		t.Fatalf("binary content = %q, want the verified candidate", string(got))
 	}
-	info, err := os.Stat(filepath.Join(home, ".local", "bin", "moonarch-cli"))
+	info, err := os.Stat(filepath.Join(home, ".local", "bin", "moonarch"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +180,7 @@ func TestSelfUpdate_ForceEnvCannotEnableConfigurationStages(t *testing.T) {
 	}
 
 	// The CLI path still works: the binary is replaced.
-	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "moonarch-cli")); err != nil {
+	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "moonarch")); err != nil {
 		t.Fatalf("CLI binary not replaced: %v", err)
 	}
 	// No configuration state is written under either XDG root.
@@ -265,7 +265,7 @@ func TestSelfUpdate_DiscoveryFailureLeavesNoTrace(t *testing.T) {
 
 func TestSelfUpdate_ChecksumFailurePreservesExistingBinary(t *testing.T) {
 	home := t.TempDir()
-	target := filepath.Join(home, ".local", "bin", "moonarch-cli")
+	target := filepath.Join(home, ".local", "bin", "moonarch")
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +301,7 @@ func TestSelfUpdate_ChecksumFailurePreservesExistingBinary(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if strings.Contains(e.Name(), ".moonarch-cli-staging-") {
+		if strings.Contains(e.Name(), ".moonarch-staging-") {
 			t.Fatalf("staging temp file left behind: %s", e.Name())
 		}
 	}
@@ -337,7 +337,7 @@ func TestSelfUpdate_ConfigSelectorRejectedWithoutMutation(t *testing.T) {
 			if client.downloads != 0 {
 				t.Fatalf("downloads = %d, want 0 (config selector must not be resolved)", client.downloads)
 			}
-			if _, err := os.Stat(filepath.Join(home, ".local", "bin", "moonarch-cli")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(home, ".local", "bin", "moonarch")); !os.IsNotExist(err) {
 				t.Fatalf("binary must not be replaced for a config selector")
 			}
 			assertNoConfigurationSideEffects(t, home)
@@ -364,7 +364,7 @@ func TestSelfUpdate_PrereleaseInstalledUpdatesToPromotedStable(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatalf("self update from prerelease error = %v", err)
 	}
-	got, err := os.ReadFile(filepath.Join(home, ".local", "bin", "moonarch-cli"))
+	got, err := os.ReadFile(filepath.Join(home, ".local", "bin", "moonarch"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -324,8 +324,8 @@ func TestGitHubClient_Download_PropagatesNon200(t *testing.T) {
 
 func TestBinaryAsset(t *testing.T) {
 	release := Release{Assets: []Asset{
-		{Name: "moonarch-cli-linux-amd64", URL: "u1"},
-		{Name: "moonarch-cli-linux-arm64", URL: "u2"},
+		{Name: "moonarch-linux-amd64", URL: "u1"},
+		{Name: "moonarch-linux-arm64", URL: "u2"},
 		{Name: "SHA256SUMS.txt", URL: "u3"},
 	}}
 
@@ -335,8 +335,8 @@ func TestBinaryAsset(t *testing.T) {
 		want    string
 		wantErr bool
 	}{
-		{name: "amd64", goarch: "amd64", want: "moonarch-cli-linux-amd64"},
-		{name: "arm64", goarch: "arm64", want: "moonarch-cli-linux-arm64"},
+		{name: "amd64", goarch: "amd64", want: "moonarch-linux-amd64"},
+		{name: "arm64", goarch: "arm64", want: "moonarch-linux-arm64"},
 		{name: "unsupported", goarch: "386", wantErr: true},
 	}
 	for _, tt := range tests {

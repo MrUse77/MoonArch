@@ -168,9 +168,9 @@ func BinaryAsset(release Release, goarch string) (Asset, error) {
 	var name string
 	switch goarch {
 	case "amd64":
-		name = "moonarch-cli-linux-amd64"
+		name = "moonarch-linux-amd64"
 	case "arm64":
-		name = "moonarch-cli-linux-arm64"
+		name = "moonarch-linux-arm64"
 	default:
 		return Asset{}, &UnsupportedArchitectureError{GOARCH: goarch}
 	}
