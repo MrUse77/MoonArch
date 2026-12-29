@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Provide safe runtime selection of one coherent MoonArch theme for Hyprland, Waybar, Ghostty, and Quickshell.
+Provide safe runtime selection of one coherent MoonArch theme for Hyprland, Ghostty, and Quickshell.
 
 ## Requirements
 
@@ -32,7 +32,7 @@ The selector MUST accept only a bundle name, reject invalid identities and resol
 - GIVEN a valid named bundle and an existing active theme
 - WHEN the user selects that name through the Selene picker or applies it by name
 - THEN `current` SHALL atomically point to the selected bundle
-- AND Hyprland, Waybar, and Selene SHALL reload when running; Ghostty SHALL apply on new terminals
+- AND Hyprland and Selene SHALL reload when running; Ghostty SHALL apply on new terminals
 
 #### Scenario: Unsafe or failed selection preserves active theme
 
