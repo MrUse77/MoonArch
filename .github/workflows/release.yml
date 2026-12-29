@@ -24,6 +24,21 @@ jobs:
           go-version-file: cli/go.mod
           cache-dependency-path: cli/go.sum
 
+      - name: Go format check
+        run: |
+          unformatted=$(cd cli && gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "::error::Files not formatted with gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Go vet and test
+        run: |
+          cd cli
+          go vet ./...
+          go test -race -count=1 ./...
+
       - name: Validate SemVer tag
         id: validate_tag
         run: |
@@ -138,6 +153,12 @@ jobs:
             echo '::error::A pinned submodule is missing, conflicted, or at the wrong commit.'
             exit 1
           fi
+
+      - name: Run repository gate
+        run: bash test.sh
+
+      - name: Verify release bridge fixtures
+        run: bash tests/release-bridge_test.sh
 
       - name: Build deterministic config artifact
         env:
