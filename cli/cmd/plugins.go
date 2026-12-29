@@ -58,7 +58,7 @@ func requireHyprlandInstanceSignature(lookupEnv func(string) (string, bool)) err
 		lookupEnv = os.LookupEnv
 	}
 	if value, ok := lookupEnv(hyprlandInstanceSignatureEnv); !ok || value == "" {
-		return errors.New("HYPRLAND_INSTANCE_SIGNATURE is not available; start Hyprland and retry with moonarch-cli plugins")
+		return errors.New("HYPRLAND_INSTANCE_SIGNATURE is not available; start Hyprland and retry with moonarch plugins")
 	}
 	return nil
 }

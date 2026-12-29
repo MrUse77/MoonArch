@@ -13,7 +13,7 @@ verify_bridge() {
         fail "latest release is not a stable CLI tag: ${tag:-missing}"
         return 1
     }
-    for asset in moonarch-cli-linux-amd64 moonarch-cli-linux-arm64 SHA256SUMS.txt; do
+    for asset in moonarch-linux-amd64 moonarch-linux-arm64 SHA256SUMS.txt; do
         grep -Eq "\"name\"[[:space:]]*:[[:space:]]*\"$asset\"" "$fixture" || {
             fail "latest CLI release lacks $asset"
             return 1
@@ -50,13 +50,13 @@ digest_a="$(printf 'a%.0s' {1..64})"
 digest_b="$(printf 'b%.0s' {1..64})"
 
 cat >"$tmp/latest-cli.json" <<'JSON'
-{"tag_name":"v1.2.3","published_at":"2026-01-01T00:00:00Z","assets":[{"name":"moonarch-cli-linux-amd64"},{"name":"moonarch-cli-linux-arm64"},{"name":"SHA256SUMS.txt"}]}
+{"tag_name":"v1.2.3","published_at":"2026-01-01T00:00:00Z","assets":[{"name":"moonarch-linux-amd64"},{"name":"moonarch-linux-arm64"},{"name":"SHA256SUMS.txt"}]}
 JSON
 cat >"$tmp/newer-config.json" <<'JSON'
 {"tag_name":"config-v2.0.0","published_at":"2026-02-01T00:00:00Z","assets":[]}
 JSON
 cat >"$tmp/cli-missing-assets.json" <<'JSON'
-{"tag_name":"v1.2.4","assets":[{"name":"moonarch-cli-linux-amd64"}]}
+{"tag_name":"v1.2.4","assets":[{"name":"moonarch-linux-amd64"}]}
 JSON
 
 cli_date="$(sed -n 's/.*"published_at":"\([^"]*\)".*/\1/p' "$tmp/latest-cli.json")"

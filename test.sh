@@ -10,11 +10,6 @@ echo "================================================="
 bash "$repo_root/tests/moonarch-theme-palette_test.sh"
 
 echo "================================================="
-echo "  Validating the MoonArch theme selector contract"
-echo "================================================="
-bash "$repo_root/tests/moonarch-theme-selector_test.sh"
-
-echo "================================================="
 echo "  Validating the payload VCS metadata sweep"
 echo "================================================="
 bash "$repo_root/tests/moonarch-vcs-metadata_test.sh"

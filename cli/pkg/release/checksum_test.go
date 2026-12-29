@@ -18,7 +18,7 @@ func checksumLine(name string, data []byte) string {
 
 func TestSHA256Verifier(t *testing.T) {
 	binary := []byte("binary contents")
-	goodLine := checksumLine("moonarch-cli-linux-amd64", binary)
+	goodLine := checksumLine("moonarch-linux-amd64", binary)
 
 	tests := []struct {
 		name        string
@@ -49,21 +49,21 @@ func TestSHA256Verifier(t *testing.T) {
 		{
 			name:        "malformed line wrong hash length",
 			binary:      binary,
-			list:        "abcd  moonarch-cli-linux-amd64",
+			list:        "abcd  moonarch-linux-amd64",
 			wantErr:     true,
 			wantErrType: &ChecksumFormatError{},
 		},
 		{
 			name:        "malformed line non-hex",
 			binary:      binary,
-			list:        strings.Repeat("g", 64) + "  moonarch-cli-linux-amd64",
+			list:        strings.Repeat("g", 64) + "  moonarch-linux-amd64",
 			wantErr:     true,
 			wantErrType: &ChecksumFormatError{},
 		},
 		{
 			name:        "malformed line wrong separator",
 			binary:      binary,
-			list:        checksumLine("moonarch-cli-linux-amd64", binary)[:64] + " moonarch-cli-linux-amd64",
+			list:        checksumLine("moonarch-linux-amd64", binary)[:64] + " moonarch-linux-amd64",
 			wantErr:     true,
 			wantErrType: &ChecksumFormatError{},
 		},
@@ -91,7 +91,7 @@ func TestSHA256Verifier(t *testing.T) {
 	verifier := SHA256Verifier{}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := verifier.Verify("moonarch-cli-linux-amd64", bytes.NewReader(tt.binary), strings.NewReader(tt.list))
+			err := verifier.Verify("moonarch-linux-amd64", bytes.NewReader(tt.binary), strings.NewReader(tt.list))
 			if tt.wantErr {
 				if err == nil {
 					t.Fatalf("Verify() error = nil, want error")
@@ -123,10 +123,10 @@ func TestSHA256Verifier(t *testing.T) {
 
 func TestSHA256Verifier_BinaryReadError(t *testing.T) {
 	binary := []byte("binary contents")
-	list := checksumLine("moonarch-cli-linux-amd64", binary)
+	list := checksumLine("moonarch-linux-amd64", binary)
 	verifier := SHA256Verifier{}
 
-	err := verifier.Verify("moonarch-cli-linux-amd64", &errorReader{err: errors.New("read failed")}, strings.NewReader(list))
+	err := verifier.Verify("moonarch-linux-amd64", &errorReader{err: errors.New("read failed")}, strings.NewReader(list))
 	if err == nil {
 		t.Fatalf("expected error")
 	}

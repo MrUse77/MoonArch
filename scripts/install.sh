@@ -5,7 +5,7 @@
 # Uso:
 #   curl -fsSL https://raw.githubusercontent.com/MrUse77/dotfiles/main/scripts/install.sh | bash
 #
-# Baja el binario moonarch-cli de la última release estable (con verificación
+# Baja el binario moonarch de la última release estable (con verificación
 # de checksum) y lo ejecuta. El binario se encarga del resto: clona el repo
 # en ~/.cache/dotfiles si falta, instala los dotfiles y deja los backups.
 # No requiere Go ni Git.
@@ -45,11 +45,11 @@ install_release_binary() {
   require curl "curl"
 
   mkdir -p "$HOME/.local/bin"
-  local bin="$HOME/.local/bin/moonarch-cli"
+  local bin="$HOME/.local/bin/moonarch"
   local base="https://github.com/${REPO}/releases/download/${REF}"
-  local file="moonarch-cli-linux-${arch}"
+  local file="moonarch-linux-${arch}"
 
-  say "Descargando moonarch-cli ${REF} (linux/${arch})..."
+  say "Descargando moonarch ${REF} (linux/${arch})..."
   curl -fsSL "${base}/${file}" -o "$bin.tmp"
 
   if command -v sha256sum >/dev/null 2>&1; then
@@ -68,8 +68,19 @@ install_release_binary() {
     fi
   fi
 
+  # Una release candidate anterior dejó el directorio legado del
+  # theme-selector en este mismo path, que ahora ocupa el binario. Se
+  # descarta para poder instalar el ejecutable.
+  if [ -d "$bin" ] && [ ! -L "$bin" ]; then
+    rm -rf -- "$bin"
+  fi
+
   chmod +x "$bin.tmp"
   mv "$bin.tmp" "$bin"
+  # El binario de una release candidate anterior se llamaba moonarch-cli.
+  if [ -f "$HOME/.local/bin/moonarch-cli" ] && [ ! -L "$HOME/.local/bin/moonarch-cli" ]; then
+    rm -f -- "$HOME/.local/bin/moonarch-cli"
+  fi
   say "Binario instalado en $bin"
 }
 
@@ -85,17 +96,17 @@ main() {
 
   install_release_binary
 
-  say "Ejecutando 'moonarch-cli install'..."
+  say "Ejecutando 'moonarch install'..."
   # Bajo 'curl | bash' el stdin es el pipe de curl, que ya se cerró: el menú
   # interactivo necesita el TTY real para capturar teclas.
   if [ ! -t 0 ]; then
     if [ -r /dev/tty ]; then
       exec < /dev/tty
     else
-      die "se necesita una terminal interactiva para ejecutar 'moonarch-cli install'"
+      die "se necesita una terminal interactiva para ejecutar 'moonarch install'"
     fi
   fi
-  exec "$HOME/.local/bin/moonarch-cli" install
+  exec "$HOME/.local/bin/moonarch" install
 }
 
 main "$@"

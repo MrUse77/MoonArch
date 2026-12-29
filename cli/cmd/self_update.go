@@ -27,7 +27,7 @@ func newSelfUpdateCommand() *cobra.Command {
 	return &cobra.Command{
 		Use:   "update",
 		Short: "Update the moonarch CLI binary to the latest release",
-		Long: `Update the moonarch-cli binary to the latest published GitHub release.
+		Long: `Update the moonarch binary to the latest published GitHub release.
 This command is strictly CLI-only: it never acquires a dotfiles checkout and
 never touches configuration state, cache, lock, journal, or inventory.`,
 		Args: updateArgs,
@@ -151,7 +151,7 @@ func (r *selfUpdateRunner) Run(ctx context.Context, out io.Writer, currentVersio
 	if err != nil {
 		return err
 	}
-	targetPath := filepath.Join(homeDir, ".local", "bin", "moonarch-cli")
+	targetPath := filepath.Join(homeDir, ".local", "bin", "moonarch")
 
 	if err := r.deps.replacer.Replace(ctx, targetPath, binaryAsset.Name, binaryReader, checksumReader); err != nil {
 		return err

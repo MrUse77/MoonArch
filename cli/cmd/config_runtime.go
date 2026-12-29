@@ -621,12 +621,11 @@ func discoverConfigTargets(artifactRoot, home string, manifest release.Manifest)
 				}
 			}
 		case ".local":
-			if err := appendTarget(
-				filepath.Join(homeRoot, ".local", "bin", "moonarch"),
-				filepath.Join(home, ".local", "bin", "moonarch"),
-			); err != nil {
-				return nil, nil, err
-			}
+			// The artifact's .local tree carries only the immutable theme
+			// bundles; their per-bundle targets are appended below. The CLI
+			// binary installs itself outside the managed config tree, and the
+			// retired theme-selector that once lived under .local/bin/moonarch
+			// is no longer part of the edition.
 		default:
 			if err := appendTarget(filepath.Join(homeRoot, entry.Name()), filepath.Join(home, entry.Name())); err != nil {
 				return nil, nil, err

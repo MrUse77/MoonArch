@@ -10,7 +10,7 @@ import (
 )
 
 var rootCmd = &cobra.Command{
-	Use:   "moonarch-cli",
+	Use:   "moonarch",
 	Short: "Moonarch CLI - dotfiles manager",
 	Long:  `A robust Go CLI to manage dotfiles and apply themes dynamically.`,
 }
@@ -23,6 +23,10 @@ func Execute() {
 }
 
 func commandExitCode(err error) int {
+	var themeUsage themeUsageError
+	if errors.As(err, &themeUsage) {
+		return 2
+	}
 	if errors.Is(err, release.ErrIndeterminateJournal) {
 		return 2
 	}

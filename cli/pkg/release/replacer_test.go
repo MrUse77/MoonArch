@@ -90,7 +90,7 @@ func (v *observingVerifier) Verify(_ string, _ io.Reader, _ io.Reader) error {
 
 func TestAtomicReplacer_Success(t *testing.T) {
 	targetDir := t.TempDir()
-	targetPath := filepath.Join(targetDir, "moonarch-cli")
+	targetPath := filepath.Join(targetDir, "moonarch")
 
 	files := &fakeFileOps{}
 	verifier := &observingVerifier{}
@@ -99,7 +99,7 @@ func TestAtomicReplacer_Success(t *testing.T) {
 	binary := bytes.NewReader([]byte("new binary"))
 	checksum := bytes.NewReader([]byte("sha256sums"))
 
-	err := replacer.Replace(context.Background(), targetPath, "moonarch-cli-linux-amd64", binary, checksum)
+	err := replacer.Replace(context.Background(), targetPath, "moonarch-linux-amd64", binary, checksum)
 	if err != nil {
 		t.Fatalf("Replace error = %v", err)
 	}
@@ -125,13 +125,13 @@ func TestAtomicReplacer_Success(t *testing.T) {
 
 func TestAtomicReplacer_ChecksumBeforeChmod(t *testing.T) {
 	targetDir := t.TempDir()
-	targetPath := filepath.Join(targetDir, "moonarch-cli")
+	targetPath := filepath.Join(targetDir, "moonarch")
 
 	files := &fakeFileOps{}
 	verifier := &observingVerifier{}
 	replacer := NewAtomicReplacer(files, verifier)
 
-	_ = replacer.Replace(context.Background(), targetPath, "moonarch-cli-linux-amd64", bytes.NewReader([]byte("x")), bytes.NewReader([]byte("y")))
+	_ = replacer.Replace(context.Background(), targetPath, "moonarch-linux-amd64", bytes.NewReader([]byte("x")), bytes.NewReader([]byte("y")))
 
 	var verifyIndex, chmodIndex int
 	for i, call := range files.calls {
@@ -155,7 +155,7 @@ func TestAtomicReplacer_ChecksumBeforeChmod(t *testing.T) {
 
 func TestAtomicReplacer_ChecksumMismatchRemovesTemp(t *testing.T) {
 	targetDir := t.TempDir()
-	targetPath := filepath.Join(targetDir, "moonarch-cli")
+	targetPath := filepath.Join(targetDir, "moonarch")
 	if err := os.WriteFile(targetPath, []byte("old binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestAtomicReplacer_ChecksumMismatchRemovesTemp(t *testing.T) {
 	verifier := &observingVerifier{err: &ChecksumMismatchError{AssetName: "a"}}
 	replacer := NewAtomicReplacer(files, verifier)
 
-	err := replacer.Replace(context.Background(), targetPath, "moonarch-cli-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
+	err := replacer.Replace(context.Background(), targetPath, "moonarch-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
 	if err == nil {
 		t.Fatalf("expected error")
 	}
@@ -185,7 +185,7 @@ func TestAtomicReplacer_ChecksumMismatchRemovesTemp(t *testing.T) {
 
 func TestAtomicReplacer_RenameFailureRemovesTempAndPreservesOld(t *testing.T) {
 	targetDir := t.TempDir()
-	targetPath := filepath.Join(targetDir, "moonarch-cli")
+	targetPath := filepath.Join(targetDir, "moonarch")
 	if err := os.WriteFile(targetPath, []byte("old binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +194,7 @@ func TestAtomicReplacer_RenameFailureRemovesTempAndPreservesOld(t *testing.T) {
 	verifier := &observingVerifier{}
 	replacer := NewAtomicReplacer(files, verifier)
 
-	err := replacer.Replace(context.Background(), targetPath, "moonarch-cli-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
+	err := replacer.Replace(context.Background(), targetPath, "moonarch-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
 	if err == nil {
 		t.Fatalf("expected error")
 	}
@@ -215,13 +215,13 @@ func TestAtomicReplacer_RenameFailureRemovesTempAndPreservesOld(t *testing.T) {
 
 func TestAtomicReplacer_ChmodFailureRemovesTemp(t *testing.T) {
 	targetDir := t.TempDir()
-	targetPath := filepath.Join(targetDir, "moonarch-cli")
+	targetPath := filepath.Join(targetDir, "moonarch")
 
 	files := &fakeFileOps{chmodErr: errors.New("chmod failed")}
 	verifier := &observingVerifier{}
 	replacer := NewAtomicReplacer(files, verifier)
 
-	err := replacer.Replace(context.Background(), targetPath, "moonarch-cli-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
+	err := replacer.Replace(context.Background(), targetPath, "moonarch-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
 	if err == nil {
 		t.Fatalf("expected error")
 	}
@@ -238,13 +238,13 @@ func TestAtomicReplacer_ChmodFailureRemovesTemp(t *testing.T) {
 func TestAtomicReplacer_CreatesTargetDirectory(t *testing.T) {
 	base := t.TempDir()
 	targetDir := filepath.Join(base, "nested", "bin")
-	targetPath := filepath.Join(targetDir, "moonarch-cli")
+	targetPath := filepath.Join(targetDir, "moonarch")
 
 	files := &fakeFileOps{}
 	verifier := &observingVerifier{}
 	replacer := NewAtomicReplacer(files, verifier)
 
-	err := replacer.Replace(context.Background(), targetPath, "moonarch-cli-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
+	err := replacer.Replace(context.Background(), targetPath, "moonarch-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
 	if err != nil {
 		t.Fatalf("Replace error = %v", err)
 	}
@@ -255,13 +255,13 @@ func TestAtomicReplacer_CreatesTargetDirectory(t *testing.T) {
 
 func TestAtomicReplacer_FailingReader(t *testing.T) {
 	targetDir := t.TempDir()
-	targetPath := filepath.Join(targetDir, "moonarch-cli")
+	targetPath := filepath.Join(targetDir, "moonarch")
 
 	files := &fakeFileOps{}
 	verifier := &observingVerifier{}
 	replacer := NewAtomicReplacer(files, verifier)
 
-	err := replacer.Replace(context.Background(), targetPath, "moonarch-cli-linux-amd64", &errorReader{err: errors.New("read failed")}, bytes.NewReader([]byte("list")))
+	err := replacer.Replace(context.Background(), targetPath, "moonarch-linux-amd64", &errorReader{err: errors.New("read failed")}, bytes.NewReader([]byte("list")))
 	if err == nil {
 		t.Fatalf("expected error")
 	}
@@ -274,13 +274,13 @@ func TestAtomicReplacer_FailingReader(t *testing.T) {
 
 func TestAtomicReplacer_MkdirAllFailure(t *testing.T) {
 	targetDir := t.TempDir()
-	targetPath := filepath.Join(targetDir, "moonarch-cli")
+	targetPath := filepath.Join(targetDir, "moonarch")
 
 	files := &fakeFileOps{mkdirAllErr: errors.New("mkdir failed")}
 	verifier := &observingVerifier{}
 	replacer := NewAtomicReplacer(files, verifier)
 
-	err := replacer.Replace(context.Background(), targetPath, "moonarch-cli-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
+	err := replacer.Replace(context.Background(), targetPath, "moonarch-linux-amd64", bytes.NewReader([]byte("new")), bytes.NewReader([]byte("list")))
 	if err == nil {
 		t.Fatalf("expected error")
 	}

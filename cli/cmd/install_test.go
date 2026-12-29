@@ -154,13 +154,8 @@ func TestInstallDiscovererIsReadOnlyAndIncludesManagedTargets(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo, "home", ".zshrc"), []byte("source"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{
-		filepath.Join(repo, "home", ".local", "bin", "moonarch"),
-		filepath.Join(repo, "home", ".local", "share", "moonarch", "themes", "tokyo-night"),
-	} {
-		if err := os.MkdirAll(path, 0755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Join(repo, "home", ".local", "share", "moonarch", "themes", "tokyo-night"), 0755); err != nil {
+		t.Fatal(err)
 	}
 	before, err := os.ReadDir(repo)
 	if err != nil {
@@ -170,8 +165,8 @@ func TestInstallDiscovererIsReadOnlyAndIncludesManagedTargets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(targets) != 6 {
-		t.Fatalf("targets = %d, want three config children, root file, and MoonArch trees", len(targets))
+	if len(targets) != 5 {
+		t.Fatalf("targets = %d, want three config children, root file, and the themes tree", len(targets))
 	}
 	wantConfigTargets := []struct {
 		name string
@@ -221,13 +216,8 @@ func TestInstallDiscovererIsReadOnlyAndIncludesManagedTargets(t *testing.T) {
 func TestInstallDiscovererKeepsLegacyRootSymlinkAsCopyFile(t *testing.T) {
 	repo := t.TempDir()
 	home := t.TempDir()
-	for _, path := range []string{
-		filepath.Join(repo, "home", ".local", "bin", "moonarch"),
-		filepath.Join(repo, "home", ".local", "share", "moonarch", "themes"),
-	} {
-		if err := os.MkdirAll(path, 0755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Join(repo, "home", ".local", "share", "moonarch", "themes"), 0755); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(repo, "home", "zshrc-source"), []byte("source"), 0644); err != nil {
 		t.Fatal(err)
@@ -261,13 +251,8 @@ func TestInstallDiscovererFailsWhenMoonArchRuntimeIsMissing(t *testing.T) {
 func TestInstallDiscovererPlansMoonArchRuntimeTrees(t *testing.T) {
 	repo := t.TempDir()
 	home := t.TempDir()
-	for _, path := range []string{
-		filepath.Join(repo, "home", ".local", "bin", "moonarch"),
-		filepath.Join(repo, "home", ".local", "share", "moonarch", "themes", "tokyo-night"),
-	} {
-		if err := os.MkdirAll(path, 0755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.MkdirAll(filepath.Join(repo, "home", ".local", "share", "moonarch", "themes", "tokyo-night"), 0755); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.Symlink("tokyo-night", filepath.Join(repo, "home", ".local", "share", "moonarch", "themes", "current")); err != nil {
 		t.Fatal(err)
@@ -277,27 +262,19 @@ func TestInstallDiscovererPlansMoonArchRuntimeTrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{
-		filepath.Join(repo, "home", ".local", "bin", "moonarch"):             filepath.Join(home, ".local", "bin", "moonarch"),
-		filepath.Join(repo, "home", ".local", "share", "moonarch", "themes"): filepath.Join(home, ".local", "share", "moonarch", "themes"),
-	}
-	for source, destination := range want {
-		found := false
-		for _, target := range targets {
-			if target.Source == source && target.Destination == destination && target.Kind == plan.CopyTree {
-				found = true
-				break
-			}
+	wantSource := filepath.Join(repo, "home", ".local", "share", "moonarch", "themes")
+	wantDestination := filepath.Join(home, ".local", "share", "moonarch", "themes")
+	foundThemes := false
+	for _, target := range targets {
+		if target.Destination == filepath.Join(home, ".local", "bin", "moonarch") {
+			t.Errorf("retired theme-selector directory must not be an install target: %#v", target)
 		}
-		if !found {
-			t.Errorf("missing MoonArch CopyTree target %q -> %q", source, destination)
+		if target.Source == wantSource && target.Destination == wantDestination && target.Kind == plan.CopyTree {
+			foundThemes = true
 		}
 	}
-}
-
-func TestRootCommandDoesNotExposeDirectCopyTheme(t *testing.T) {
-	if _, _, err := rootCmd.Find([]string{"theme"}); err == nil {
-		t.Fatal("dots exposes obsolete direct-copy theme command")
+	if !foundThemes {
+		t.Errorf("missing MoonArch CopyTree target %q -> %q", wantSource, wantDestination)
 	}
 }
 

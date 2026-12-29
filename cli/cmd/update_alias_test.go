@@ -42,7 +42,7 @@ func TestUpdateAlias_ByteIdenticalOutcome(t *testing.T) {
 		t.Fatalf("byte-identical output expected:\nself:  %q\nalias: %q", selfOut, aliasOut)
 	}
 
-	got, err := os.ReadFile(filepath.Join(home, ".local", "bin", "moonarch-cli"))
+	got, err := os.ReadFile(filepath.Join(home, ".local", "bin", "moonarch"))
 	if err != nil {
 		t.Fatalf("binary not replaced: %v", err)
 	}

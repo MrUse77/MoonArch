@@ -950,7 +950,7 @@ func TestRepositoryLocator_AbsenceIsNotAnError(t *testing.T) {
 func TestPrintDeferredHyprlandPluginsNotice(t *testing.T) {
 	var out bytes.Buffer
 	printDeferredHyprlandPluginsNotice(&out, []string{plan.GroupPlugins})
-	for _, want := range []string{"Hyprland", "moonarch-cli plugins", "Hyprland plugins were deferred.", "    Start Hyprland and run moonarch-cli plugins to install them."} {
+	for _, want := range []string{"Hyprland", "moonarch plugins", "Hyprland plugins were deferred.", "    Start Hyprland and run moonarch plugins to install them."} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("deferred notice missing %q: %s", want, out.String())
 		}
