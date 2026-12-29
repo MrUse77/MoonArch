@@ -25,7 +25,7 @@ The system MUST provide a versioned `tokyo-night` bundle under the MoonArch them
 
 ### Requirement: Name-Only Validated Atomic Switching
 
-The selector MUST accept only a bundle name, reject invalid identities and resolved paths outside the themes root, and MUST NOT mutate bundle contents. It SHALL atomically replace only `current` after validation, reload supported running consumers, and restore the prior link if a reload fails. The interactive picker SHALL be provided by Selene: the `Super+Shift+T` binding invokes `qs -c selene ipc call selene openThemes`, and the picker SHALL offer candidates through `theme-selector --list` and apply the chosen identity through `theme-selector --apply`. The `--list`, `--apply`, and name-only invocations MUST NOT require Selene to be running.
+The selector MUST accept only a bundle name, reject invalid identities and resolved paths outside the themes root, and MUST NOT mutate bundle contents. It SHALL atomically replace only `current` after validation, reload supported running consumers, and restore the prior link if a reload fails. The interactive picker SHALL be provided by Selene: the `Super+Shift+T` binding invokes `qs -c selene ipc call selene openThemes`, and the picker SHALL offer candidates through `moonarch theme --list` and apply the chosen identity through `moonarch theme --apply`. The `--list`, `--apply`, and name-only invocations MUST NOT require Selene to be running.
 
 #### Scenario: Valid selection switches all consumers
 

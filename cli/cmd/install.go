@@ -55,11 +55,9 @@ func (installDiscoverer) Discover(repoRoot, homeDir string, opts plan.Options) (
 		}
 	}
 
-	candidates := []struct {
+	var candidates []struct {
 		source, destination string
 		kind                plan.MutationKind
-	}{
-		{filepath.Join(repoRoot, "home", ".local", "bin", "moonarch"), filepath.Join(homeDir, ".local", "bin", "moonarch"), plan.CopyTree},
 	}
 	for _, name := range []string{".zshrc", ".gtkrc-2.0", "oh-my-posh", ".zsh_plugins", ".themes"} {
 		candidates = append(candidates, struct {
@@ -176,17 +174,13 @@ func findRepositoryRoot(startDir string) (string, error) {
 
 // location (DOTFILES_DIR or $HOME/.cache/dotfiles) and returns its path.
 func requireMoonArchRuntime(repoRoot string) error {
-	for _, source := range []string{
-		filepath.Join(repoRoot, "home", ".local", "bin", "moonarch"),
-		filepath.Join(repoRoot, "home", ".local", "share", "moonarch", "themes"),
-	} {
-		info, err := os.Stat(source)
-		if err != nil {
-			return fmt.Errorf("discover MoonArch runtime %q: %w", source, err)
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("discover MoonArch runtime %q: not a directory", source)
-		}
+	source := filepath.Join(repoRoot, "home", ".local", "share", "moonarch", "themes")
+	info, err := os.Stat(source)
+	if err != nil {
+		return fmt.Errorf("discover MoonArch runtime %q: %w", source, err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("discover MoonArch runtime %q: not a directory", source)
 	}
 	return nil
 }
@@ -209,7 +203,7 @@ always installed. Use the menu to toggle groups or dive into each
 category for fine-grained control.
 
 If Hyprland plugins are selected, their hyprpm actions are deferred until
-Hyprland is running; then execute moonarch-cli plugins.
+Hyprland is running; then execute moonarch plugins.
 
 The GPU vendor is asked interactively; pass --vendor to answer without a
 prompt. The answer decides whether the vendor group (and its corectrl

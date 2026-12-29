@@ -5,7 +5,7 @@
 > terceros: requiere un tag MAJOR y una migración documentada.
 
 Este documento describe qué es un tema, qué archivos lo componen, qué valida
-`moonarch-theme-selector` y cómo se aplica. Es la referencia para quien quiera escribir
+`moonarch theme` y cómo se aplica. Es la referencia para quien quiera escribir
 un tema, no una guía de la implementación.
 
 ## 1. Dónde vive un tema
@@ -110,9 +110,9 @@ como legado y cae a `ghostty.conf` cuando el archivo no existe.
 
 | Invocación | Efecto |
 |---|---|
-| `moonarch-theme-selector --list` | lista los ids válidos |
-| `moonarch-theme-selector <id>` o `--apply <id>` | valida, reemplaza `current` de forma atómica y recarga consumidores |
-| `moonarch-theme-selector` | abre el selector de Selene |
+| `moonarch theme --list` | lista los ids válidos |
+| `moonarch theme <id>` o `moonarch theme --apply <id>` | valida, reemplaza `current` de forma atómica y recarga consumidores |
+| `moonarch theme` | abre el selector de Selene |
 
 Aplicar recarga Hyprland (`hyprctl reload`) y la shell
 (`qs -c selene ipc call selene themeReload`). Si el reload falla, el selector restaura el

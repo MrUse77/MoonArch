@@ -20,7 +20,7 @@ taggea cuando hay un bump real.
 
 ## Qué se versiona
 
-El tag aplica al repo completo, y **la versión del CLI (`moonarch-cli`)
+El tag aplica al repo completo, y **la versión del CLI (`moonarch`)
 coincide con el tag del repo**. La versión se inyecta en el build con
 `-ldflags "-X github.com/MrUse77/dots-cli/cmd.Version=<tag>"`. Sin tag
 (el build local), el CLI reporta `dev`.
@@ -37,32 +37,32 @@ coincide con el tag del repo**. La versión se inyecta en el build con
 3. El workflow `.github/workflows/release.yml` (on-tag `v*`) hace el
    resto:
    - Valida que el tag cumpla `vMAJOR.MINOR.PATCH`.
-   - Compila `moonarch-cli` para `linux/amd64` y `linux/arm64` con
+   - Compila `moonarch` para `linux/amd64` y `linux/arm64` con
      `-trimpath` y la versión inyectada.
    - Genera el changelog desde los commits `feat`/`fix` del rango
      (desde el tag anterior; el primer release usa el historial completo).
    - Crea el GitHub Release con los binarios attachados.
 
 Los binarios del release son la fuente para el instalador sin Go y para
-el futuro `moonarch-cli update`.
+el futuro `moonarch update`.
 
 ## Verificación
 
 ```bash
-./moonarch-cli version   # dev en builds locales
+./moonarch version   # dev en builds locales
 # en un release: moonarch v0.1.0 (linux/amd64)
 ```
 
-## Compatibilidad con `moonarch-cli update`
+## Compatibilidad con `moonarch update`
 
-El comando `moonarch-cli update` depende de un contrato estable del release.
+El comando `moonarch update` depende de un contrato estable del release.
 Las siguientes decisiones de pipeline deben conservarse:
 
 - **Tags**: siempre SemVer con prefijo `v`, p. ej. `v1.2.3`. El CLI compara el
   tag de forma semántica.
 - **Assets**: el release debe publicar exactamente estos dos binarios:
-  - `moonarch-cli-linux-amd64`
-  - `moonarch-cli-linux-arm64`
+  - `moonarch-linux-amd64`
+  - `moonarch-linux-arm64`
 - **Checksums**: el release debe incluir `SHA256SUMS.txt` en formato GNU
   `sha256sum`: una línea por asset, con 64 caracteres hexadecimulares, dos
   espacios ASCII y el nombre del archivo.
@@ -70,12 +70,12 @@ Las siguientes decisiones de pipeline deben conservarse:
   Ejemplo:
 
   ```text
-  aabbccdd...001122  moonarch-cli-linux-amd64
-  aabbccdd...112233  moonarch-cli-linux-arm64
+  aabbccdd...001122  moonarch-linux-amd64
+  aabbccdd...112233  moonarch-linux-arm64
   ```
 
 Romper cualquiera de estos tres elementos (nombre de asset, arquitecturas
-soportadas o formato del checksum) hará que `moonarch-cli update` falle para
+soportadas o formato del checksum) hará que `moonarch update` falle para
 los usuarios de releases anteriores.
 
 ## Releases de configuración

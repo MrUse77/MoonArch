@@ -58,11 +58,13 @@ Configuración personal para Arch Linux con Hyprland.
 curl -fsSL https://raw.githubusercontent.com/MrUse77/dotfiles/main/scripts/install.sh | bash
 ```
 
-Baja el binario `moonarch-cli` de la **última release estable** (verificado por checksum, sin Go ni Git) y corre `moonarch-cli install` con sus confirmaciones interactivas. El binario clona el repo en `~/.cache/dotfiles` si falta (siempre su propia versión, nunca `main`) e instala con backups y rollback. Para cambiar el destino del clon: `DOTFILES_DIR=~/otro/lugar moonarch-cli install`. Para desarrollo, usá la instalación manual de abajo.
+Baja el binario `moonarch` de la **última release estable** (verificado por checksum, sin Go ni Git) y corre `moonarch install` con sus confirmaciones interactivas. El binario clona el repo en `~/.cache/dotfiles` si falta (siempre su propia versión, nunca `main`) e instala con backups y rollback. Para cambiar el destino del clon: `DOTFILES_DIR=~/otro/lugar moonarch install`. Para desarrollo, usá la instalación manual de abajo.
 
-> La instalación ahora tiene dos pasos para los plugins de Hyprland: `install` instala paquetes y configuraciones, pero difiere `hyprpm` para no bloquear una sesión sin Hyprland. Si seleccionás `hypr-plugins`, iniciá Hyprland y ejecutá `moonarch-cli plugins`.
+> La instalación ahora tiene dos pasos para los plugins de Hyprland: `install` instala paquetes y configuraciones, pero difiere `hyprpm` para no bloquear una sesión sin Hyprland. Si seleccionás `hypr-plugins`, iniciá Hyprland y ejecutá `moonarch plugins`.
 >
 > La instalación manual de abajo sigue siendo válida si preferís controlar cada paso.
+>
+> Si venís de una release candidate anterior (`moonarch-cli`), volvé a correr el mismo `install.sh`: limpia el directorio legado `~/.local/bin/moonarch/` y el binario viejo antes de instalar `moonarch`.
 
 ### Instalación manual
 
@@ -85,13 +87,13 @@ git submodule update --init --recursive
 
 ```bash
 cd ~/.cache/dotfiles/cli
-go build -o moonarch-cli .
+go build -o moonarch .
 ```
 
 ### 3. Correr el instalador
 
 ```bash
-./moonarch-cli install
+./moonarch install
 ```
 
 El instalador va a preguntarte interactivamente:
@@ -99,7 +101,7 @@ El instalador va a preguntarte interactivamente:
 1. ¿Estás seguro que querés modificar tu sistema?
 2. Modo de instalación: **Usuario** (copia limpia)
 3. ¿Tenés GPU AMD? (instala `corectrl`)
-4. ¿Seleccionar plugins de Hyprland para instalarlos después con `moonarch-cli plugins`?
+4. ¿Seleccionar plugins de Hyprland para instalarlos después con `moonarch plugins`?
 
 Luego ejecuta automáticamente:
 
@@ -120,28 +122,28 @@ Luego ejecuta automáticamente:
 Los plugins seleccionados no bloquean la instalación principal. Después de iniciar Hyprland, ejecutá:
 
 ```bash
-./moonarch-cli plugins
+./moonarch plugins
 ```
 
 El comando vuelve a mostrar el plan, permite cancelarlo y detiene la secuencia ante el primer error real de `hyprpm`.
 
-Con `--only` elegís un subconjunto de plugins, p. ej. `./moonarch-cli plugins --only hyprbars`; sin el flag se instalan todos los plugins del catálogo (`hyprbars` y `split-monitor-workspaces`).
+Con `--only` elegís un subconjunto de plugins, p. ej. `./moonarch plugins --only hyprbars`; sin el flag se instalan todos los plugins del catálogo (`hyprbars` y `split-monitor-workspaces`).
 
 ### Selección de tema en runtime (instalación normal)
 
-La instalación normal despliega el selector MoonArch en `~/.local/bin/moonarch/` y los bundles de temas inmutables en `~/.local/share/moonarch/themes/`. Una instalación limpia activa Tokyo Night mediante el link relativo:
+La instalación normal deja el binario `moonarch` en `~/.local/bin/moonarch` y los bundles de temas inmutables en `~/.local/share/moonarch/themes/`. Una instalación limpia activa Tokyo Night mediante el link relativo:
 
 ```text
 ~/.local/share/moonarch/themes/current -> tokyo-night
 ```
 
-Las configuraciones consumidoras leen sus fragmentos a través de `current`; no reemplaces este link por una ruta absoluta ni edites el contenido de los bundles. Cada bundle declara fragmentos para Hyprland, Ghostty y Quickshell: Selene aplica los tokens de `quickshell.json` (los 13 colores `bg`, `bgDeep`, `surface`, `surfaceBright`, `text`, `textDim`, `accent`, `urgent`, `success`, `warning`, `purple`, `cyan`, `gray`, en `#rrggbb`) con prioridad total sobre la derivación desde `ghostty.conf`. Presioná `Super+Shift+T` para abrir el selector de temas de Selene y elegir un nombre válido, o ejecutá el selector directamente:
+Las configuraciones consumidoras leen sus fragmentos a través de `current`; no reemplaces este link por una ruta absoluta ni edites el contenido de los bundles. Cada bundle declara fragmentos para Hyprland, Ghostty y Quickshell: Selene aplica los tokens de `quickshell.json` (los 13 colores `bg`, `bgDeep`, `surface`, `surfaceBright`, `text`, `textDim`, `accent`, `urgent`, `success`, `warning`, `purple`, `cyan`, `gray`, en `#rrggbb`) con prioridad total sobre la derivación desde `ghostty.conf`. Presioná `Super+Shift+T` para abrir el selector de temas de Selene y elegir un nombre válido, o aplicá un tema directamente:
 
 ```bash
-~/.local/bin/moonarch/theme-selector <theme-id>
+moonarch theme <theme-id>
 ```
 
-Ejecutar el selector sin argumentos abre el picker de temas de Selene. Hyprland y Selene recargan tras un cambio exitoso; Ghostty lee el fragmento seleccionado al abrir una terminal nueva.
+`moonarch theme --list` lista los ids válidos, `moonarch theme --apply <theme-id>` es equivalente a `moonarch theme <theme-id>` y `moonarch theme` sin argumentos abre el picker de temas de Selene. Hyprland y Selene recargan tras un cambio exitoso; Ghostty lee el fragmento seleccionado al abrir una terminal nueva.
 
 ### Atajos del escritorio
 
@@ -178,23 +180,24 @@ Para volver a un bundle que sabés que funciona, seleccioná su nombre con el mi
 Cada instalación deja un backup retenido en `~/.dots-backups/<runID>/` (archivos originales + `inventory.json`). Para volver al estado previo a una instalación:
 
 ```bash
-./moonarch-cli restore
+./moonarch restore
 ```
 
-Elegís el run y los targets interactivamente. Para ir directo a un run: `moonarch-cli restore --run <ID>`. Los backups nunca se borran automáticamente; si querés liberar espacio, eliminá el directorio del run a mano.
+Elegís el run y los targets interactivamente. Para ir directo a un run: `moonarch restore --run <ID>`. Los backups nunca se borran automáticamente; si querés liberar espacio, eliminá el directorio del run a mano.
 
 ---
 
 ## CLI: comandos disponibles
 
 ```bash
-./moonarch-cli install       # Instalador interactivo de paquetes y dotfiles
-./moonarch-cli update        # Actualiza el binario y dotfiles a la última release
-./moonarch-cli plugins       # Instala plugins de Hyprland con Hyprland activo
-./moonarch-cli help          # Ver todos los comandos
+./moonarch install       # Instalador interactivo de paquetes y dotfiles
+./moonarch update        # Actualiza el binario y dotfiles a la última release
+./moonarch plugins       # Instala plugins de Hyprland con Hyprland activo
+./moonarch theme         # Lista, aplica o elige el tema activo de MoonArch
+./moonarch help          # Ver todos los comandos
 ```
 
-### `moonarch-cli update`
+### `moonarch update`
 
 Actualiza el binario gestionado y el cache de dotfiles a la última release
 publicada, y reaplica **solo** la configuración basada en archivos.
@@ -204,22 +207,22 @@ publicada, y reaplica **solo** la configuración basada en archivos.
 > descargá el binario de una release o compilá con `-ldflags` inyectando un tag.
 
 ```bash
-./moonarch-cli update
+./moonarch update
 ```
 
 Requiere acceso online a GitHub. Podés usar `GITHUB_TOKEN` para evitar límites
 de rate de la API:
 
 ```bash
-GITHUB_TOKEN=ghp_xxx ./moonarch-cli update
+GITHUB_TOKEN=ghp_xxx ./moonarch update
 ```
 
 Qué hace:
 
 1. **Release**: resuelve el último tag de `MrUse77/dotfiles` vía la API de GitHub.
 2. **Binario**: compara la versión instalada con el tag; si es menor, descarga
-   `moonarch-cli-linux-{amd64,arm64}` (según `GOARCH`), verifica el SHA-256 contra
-   `SHA256SUMS.txt` y reemplaza el ejecutable en `~/.local/bin/moonarch-cli` de
+   `moonarch-linux-{amd64,arm64}` (según `GOARCH`), verifica el SHA-256 contra
+   `SHA256SUMS.txt` y reemplaza el ejecutable en `~/.local/bin/moonarch` de
    forma atómica. El nuevo binario se activa en la **próxima invocación**; el
    proceso actual termina el resto de las etapas sin re-exec.
 3. **Repositorio**: clona o actualiza `~/.cache/dotfiles` exactamente al tag de
@@ -276,7 +279,7 @@ dotfiles/
 ├── assets/
 │   ├── fonts/          # CaskaydiaCove, CaskaydiaM, Hack Nerd Font
 │   └── icons/          # volantes_cursors
-├── cli/                # Instalador Go (moonarch-cli)
+├── cli/                # Instalador Go (moonarch)
 │   ├── cmd/            # Comandos cobra del instalador
 │   ├── pkg/
 │   │   └── installer/  # Lógica de instalación del sistema
@@ -332,8 +335,8 @@ O a mano:
 ```bash
 git clone --recurse-submodules https://github.com/MrUse77/dotfiles.git ~/.cache/dotfiles
 cd ~/.cache/dotfiles/cli
-go build -o moonarch-cli .
-./moonarch-cli install
+go build -o moonarch .
+./moonarch install
 ```
 
 ## Sincronizar cambios desde otra máquina
@@ -346,4 +349,4 @@ git submodule update --recursive
 
 ## Versionado
 
-El repo usa SemVer (`vMAJOR.MINOR.PATCH`) y publica releases con binarios de `moonarch-cli` vía GitHub Actions (on-tag). Ver [RELEASING.md](RELEASING.md).
+El repo usa SemVer (`vMAJOR.MINOR.PATCH`) y publica releases con binarios de `moonarch` vía GitHub Actions (on-tag). Ver [RELEASING.md](RELEASING.md).
