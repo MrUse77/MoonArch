@@ -87,6 +87,8 @@ verifica que conserve ambos binarios y `SHA256SUMS.txt`. La publicación falla s
 ese puente de compatibilidad no puede demostrarse, y vuelve a comprobarlo al
 finalizar.
 
+Las notas de la release se generan desde los commits `feat`/`fix` del rango `config-v*` anterior hasta el tag (o desde el inicio en la primera release de configuración).
+
 Cada release de configuración incluye:
 
 - `<tag>.tar.zst`, con `manifest.json`, el catálogo completo, assets y

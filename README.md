@@ -194,8 +194,24 @@ Elegís el run y los targets interactivamente. Para ir directo a un run: `moonar
 ./moonarch update        # Actualiza el binario y dotfiles a la última release
 ./moonarch plugins       # Instala plugins de Hyprland con Hyprland activo
 ./moonarch theme         # Lista, aplica o elige el tema activo de MoonArch
+./moonarch config        # Aplica, consulta y revierte ediciones de configuración
 ./moonarch help          # Ver todos los comandos
 ```
+
+### Ediciones de configuración (`config-v*`)
+
+La configuración se publica como ediciones versionadas e inmutables (`config-vMAJOR.MINOR.PATCH`), separadas del binario. El bootstrap instala el CLI desde la última release estable `v*`; una release `config-v*` no se instala sola (`install.sh` no la toma y se publica con `--latest=false`, así que `latest` sigue siendo el CLI). Aplicar una edición es un segundo paso explícito:
+
+```bash
+./moonarch config apply config-v1.0.0
+```
+
+- `moonarch config apply <tag>` aplica una edición exacta. `--keep <path>` (repetible) mantiene un destino fuera de la gestión y `--authorize-drift <token>` autoriza el desvío exacto que imprimió el preflight.
+- `moonarch config status` reporta la identidad verificada actual (`current`/`previous` y sus digests), el estado del journal, los targets de propiedad del usuario y las excepciones `--keep` mantenidas.
+- `moonarch config list` lista las fuentes de recuperación local (artefactos retenidos y runs de backup) y la procedencia del estado.
+- `moonarch config rollback` reaplica la edición anterior retenida usando sólo estado local.
+
+Las ediciones no pisan archivos de propiedad del usuario, como `~/.config/moonarch/settings.toml`. El contrato de trazabilidad está en [docs/cli-traceability.md](docs/cli-traceability.md), las excepciones en [docs/keep-exceptions.md](docs/keep-exceptions.md) y los hechos de máquina en [docs/machine-facts.md](docs/machine-facts.md).
 
 ### `moonarch update`
 
