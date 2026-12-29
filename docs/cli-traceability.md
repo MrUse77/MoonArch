@@ -60,10 +60,13 @@ Lista las fuentes de recuperación que existen en la máquina:
 ## Por qué `list` y `status` son dos cosas
 
 `config status` responde **"qué tengo puesto"**: la identidad verificada
-actual, los componentes declarados y observados, el estado del journal, los
+actual (current/previous y sus digests), el estado del journal, los
 targets de propiedad del usuario y las **excepciones mantenidas**
 (`--keep`) de la edición aplicada — el inventario del último run completado
 es la fuente, así que dejan de mostrarse cuando otra edición es la current.
+La edición ya no declara componentes: el manifiesto no lleva `components`
+(y un artefacto viejo que lo traiga lo ve ignorado) y el estado no reporta
+ninguno.
 El detalle de la excepción está en `docs/keep-exceptions.md`. Es el estado
 vivo de la máquina.
 
