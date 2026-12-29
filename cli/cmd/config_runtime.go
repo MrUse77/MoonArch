@@ -136,6 +136,10 @@ type configStatusReport struct {
 	KeptExceptions []configKeptException `json:"kept_exceptions,omitempty"`
 	// set when the kept exceptions degrade to none, never an error.
 	KeptExceptionsNote string `json:"kept_exceptions_note,omitempty"`
+	// warnings derived from ~/.config/moonarch/settings.toml with the same
+	// text and order the Lua reader records in moonarch.warnings; absent
+	// when there is no settings file or every value is valid.
+	SettingsWarnings []string `json:"settings_warnings,omitempty"`
 }
 
 // configKeptException is one destination the user declared kept with --keep
@@ -1916,6 +1920,7 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 		UserOwned:          release.UserOwnedDisplayPaths(),
 		KeptExceptions:     keptExceptions,
 		KeptExceptionsNote: keptNote,
+		SettingsWarnings:   settingsWarningsForHome(r.deps.paths.home),
 	}
 	if state.Current != nil {
 		report.Current = state.Current.Tag
@@ -1949,6 +1954,9 @@ func (r *configRuntime) Status(_ context.Context, out io.Writer, req configStatu
 	}
 	if report.KeptExceptionsNote != "" {
 		fmt.Fprintf(out, "warning: %s\n", report.KeptExceptionsNote)
+	}
+	for _, warning := range report.SettingsWarnings {
+		fmt.Fprintf(out, "warning: %s\n", warning)
 	}
 	return nil
 }
