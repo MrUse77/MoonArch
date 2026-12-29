@@ -208,6 +208,21 @@ jobs:
           bash tests/release-bridge_test.sh assert-new-identity \
             "$existing_tag" "$existing_digest" "$proposed"
 
+      - name: Generate config changelog
+        run: |
+          PREV="$(git describe --tags --match 'config-v[0-9]*' --abbrev=0 HEAD^ 2>/dev/null || true)"
+          if [ -n "$PREV" ]; then
+            RANGE="${PREV}..HEAD"
+          else
+            RANGE="HEAD"
+          fi
+          {
+            echo "## Changelog"
+            echo
+            git log --no-merges --pretty=format:'- %s' "$RANGE" \
+              | grep -E '^\- (feat|fix)' | head -50 || true
+          } > /tmp/config-changelog.md
+
       - name: Publish immutable config release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -216,7 +231,7 @@ jobs:
           gh release create "$TAG" \
             ${{ steps.validate_tag.outputs.flags }} \
             --verify-tag --latest=false \
-            --title "$TAG" --notes "Immutable MoonArch configuration $TAG." \
+            --title "$TAG" --notes-file /tmp/config-changelog.md \
             "dist/$TAG.tar.zst" "dist/$TAG.tar.zst.sha256" "dist/$TAG.manifest.json"
           gh api "repos/${GITHUB_REPOSITORY}/releases/latest" > "$RUNNER_TEMP/latest-after.json"
           bash tests/release-bridge_test.sh verify-bridge "$RUNNER_TEMP/latest-after.json"
