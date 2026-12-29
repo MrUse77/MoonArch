@@ -26,8 +26,8 @@ local smw_ok, smw = pcall(require, "plugins.split-monitor-workspaces")
 -- Hyprland's Lua ships no TOML/JSON library and none is added here.
 -- An invalid value falls back to the default instead of raising: a hard error
 -- at config load would leave the session with no compositor config. Each
--- fallback is recorded in moonarch.warnings; a future `moonarch config status`
--- may report them (no CLI code reads this file yet).
+-- fallback is recorded in moonarch.warnings, and `moonarch config status`
+-- reports them with the same text and order.
 
 moonarch = { warnings = {} }
 

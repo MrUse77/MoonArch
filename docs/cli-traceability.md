@@ -63,7 +63,10 @@ Lista las fuentes de recuperación que existen en la máquina:
 actual (current/previous y sus digests), el estado del journal, los
 targets de propiedad del usuario y las **excepciones mantenidas**
 (`--keep`) de la edición aplicada — el inventario del último run completado
-es la fuente, así que dejan de mostrarse cuando otra edición es la current.
+es la fuente, así que dejan de mostrarse cuando otra edición es la current —
+y los **warnings de `settings.toml`** (`docs/machine-facts.md`): los mismos
+avisos que registra el lector Lua del compositor, impresos como líneas
+`warning: <texto>` y como `settings_warnings` en la salida `--json`.
 La edición ya no declara componentes: el manifiesto no lleva `components`
 (y un artefacto viejo que lo traiga lo ve ignorado) y el estado no reporta
 ninguno.

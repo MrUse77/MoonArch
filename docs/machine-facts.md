@@ -19,9 +19,12 @@ default». Por eso la shell no requiere a MoonArch, y el compositor tampoco.
 palabra donde va un número, un booleano que no es `true`/`false`) cae al
 default sin levantar un error: un error duro en la carga del compositor
 dejaría la sesión sin config. La caída no es silenciosa: queda registrada en
-`moonarch.warnings`. Que `moonarch config status` la reporte está pendiente:
-hoy ningún código del CLI lee `settings.toml`, así que el comando todavía no
-muestra nada de este archivo.
+`moonarch.warnings`, y `moonarch config status` la reporta con el mismo texto
+y orden que el lector Lua: cada aviso aparece como una línea
+`warning: <texto>` en la salida de texto y como `settings_warnings` en la
+salida `--json`. Sin archivo o con todos los valores válidos, `status` no
+agrega nada; un `settings.toml` inválido o ilegible no hace fallar el
+comando.
 
 Este archivo es **user-owned**: editarlo no lo pisa una actualización y no
 cuenta como drift. La edición **no instala** el archivo: `config apply` no
